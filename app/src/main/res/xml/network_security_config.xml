@@ -5,4 +5,21 @@
             <certificates src="system" />
         </trust-anchors>
     </base-config>
+    <!-- Permit local LAN admin interfaces only for RFC 1918 router gateways when router lacks HTTPS -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">192.168.0.1</domain>
+        <domain includeSubdomains="false">192.168.1.1</domain>
+        <domain includeSubdomains="false">192.168.1.254</domain>
+        <domain includeSubdomains="false">192.168.2.1</domain>
+        <domain includeSubdomains="false">192.168.10.1</domain>
+        <domain includeSubdomains="false">192.168.29.1</domain>
+        <domain includeSubdomains="false">192.168.31.1</domain>
+        <domain includeSubdomains="false">192.168.50.1</domain>
+        <domain includeSubdomains="false">192.168.88.1</domain>
+        <domain includeSubdomains="false">10.0.0.1</domain>
+        <domain includeSubdomains="false">10.0.0.138</domain>
+        <domain includeSubdomains="false">172.16.0.1</domain>
+        <domain includeSubdomains="false">openwrt.lan</domain>
+        <domain includeSubdomains="false">router.asus.com</domain>
+    </domain-config>
 </network-security-config>
