@@ -4,6 +4,9 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import com.wifix.app.core.bonding.BondingPathId
+import com.wifix.app.core.bonding.DualNetworkAcquisitionManager
+import com.wifix.app.core.bonding.SmartBondingEngine
 import com.wifix.app.data.db.DownloadConnectionPolicy
 import com.wifix.app.data.db.DownloadDao
 import com.wifix.app.data.db.DownloadSegmentEntity
@@ -30,10 +33,12 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 data class RemoteFileProbe(
     val contentLength: Long,
@@ -45,13 +50,12 @@ data class RemoteFileProbe(
 )
 
 /**
- * Real multi-threaded HTTP/HTTPS download engine with:
- * - Range capability probing + explicit fallback for non-range servers
- * - ETag / Last-Modified resume validation
- * - Per-segment RandomAccessFile offset writes + Room persistence
- * - Automatic retry with backoff
- * - SHA-256 file integrity verification
- * - Explicit Android Network binding (Wi-Fi Only / Mobile Data / Auto)
+ * Multi-threaded & Multi-Network HTTP/HTTPS Download Engine:
+ * - Standard policies: AUTO, WIFI_ONLY, MOBILE_DATA
+ * - BONDED_WIFI_MOBILE: Acquires both TRANSPORT_WIFI and TRANSPORT_CELLULAR handles via
+ *   DualNetworkAcquisitionManager, binds separate OkHttpClients to each interface's socketFactory,
+ *   dynamically allocates HTTP Range segments across both connections via a shared work-stealing
+ *   queue, automatically recovers failed segments on the surviving network, and tracks cellular bytes.
  */
 class DownloadEngine(
     context: Context,
@@ -61,6 +65,8 @@ class DownloadEngine(
     private val appContext = context.applicationContext
     private val connectivityManager =
         appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private val dualAcquisition = DualNetworkAcquisitionManager.getInstance(appContext)
+    private val smartBondingEngine = SmartBondingEngine()
 
     private val taskCalls = ConcurrentHashMap<Long, CopyOnWriteArrayList<Call>>()
 
@@ -71,7 +77,6 @@ class DownloadEngine(
     suspend fun probeRemoteFile(url: String, network: Network? = null): RemoteFileProbe = withContext(Dispatchers.IO) {
         val client = buildClient(network)
 
-        // 1. Try HEAD request first
         var contentLength = -1L
         var supportsRanges = false
         var eTag: String? = null
@@ -101,7 +106,6 @@ class DownloadEngine(
             }
         }
 
-        // 2. Verify Range support definitively with a 1-byte Range GET if needed
         if (!supportsRanges || contentLength <= 0L) {
             val rangeReq = Request.Builder()
                 .url(url)
@@ -157,24 +161,89 @@ class DownloadEngine(
         val callList = CopyOnWriteArrayList<Call>()
         taskCalls[taskId] = callList
 
+        val wantsBonded = initialTask.connectionPolicy == DownloadConnectionPolicy.BONDED_WIFI_MOBILE
+        var heldDualLease = false
+
         try {
-            val resolved = resolveNetworkForPolicy(initialTask.connectionPolicy)
-            if (resolved == null) {
-                val msg = when (initialTask.connectionPolicy) {
-                    DownloadConnectionPolicy.WIFI_ONLY -> "Waiting for Wi-Fi connection (Wi-Fi Only mode)."
-                    DownloadConnectionPolicy.MOBILE_DATA -> "Mobile data network unavailable."
-                    else -> "No active internet connection."
-                }
+            var wifiNetwork: Network? = null
+            var cellularNetwork: Network? = null
+            var primaryNetwork: Network?
+            var primaryIsMetered: Boolean
+            var bondingSummaryNote: String? = null
+            var wifiWorkerCount = initialTask.threadCount
+            var cellularWorkerCount = 0
+
+            if (wantsBonded) {
                 dao.updateTaskStatus(
                     taskId = taskId,
-                    status = DownloadStatus.PAUSED,
+                    status = DownloadStatus.PROBING,
                     error = null,
-                    note = msg
+                    note = "Acquiring simultaneous Wi-Fi + Mobile Data handles..."
                 )
-                return@withContext
-            }
+                heldDualLease = dualAcquisition.acquireLease()
+                var waited = 0L
+                while (waited < 3_000L && !dualAcquisition.handles.value.bothReady) {
+                    delay(200L)
+                    waited += 200L
+                }
+                val handles = dualAcquisition.handles.value
+                wifiNetwork = handles.wifiNetwork
+                cellularNetwork = handles.cellularNetwork
 
-            val (network, isMetered) = resolved
+                if (wifiNetwork != null && cellularNetwork != null) {
+                    dao.updateTaskStatus(
+                        taskId = taskId,
+                        status = DownloadStatus.PROBING,
+                        error = null,
+                        note = "Benchmarking Wi-Fi vs Mobile Data for dynamic segment allocation..."
+                    )
+                    val (_, _, plan) = smartBondingEngine.benchmarkDualPaths(
+                        handles = handles,
+                        maxWorkers = initialTask.threadCount.coerceIn(4, 8)
+                    )
+                    wifiWorkerCount = plan.wifiWorkerCount.coerceAtLeast(1)
+                    cellularWorkerCount = plan.cellularWorkerCount.coerceAtLeast(1)
+                    primaryNetwork = if (plan.primaryPath == BondingPathId.WIFI) wifiNetwork else cellularNetwork
+                    primaryIsMetered = plan.primaryPath == BondingPathId.CELLULAR
+                    bondingSummaryNote = plan.summary
+                } else if (wifiNetwork != null) {
+                    primaryNetwork = wifiNetwork
+                    primaryIsMetered = false
+                    bondingSummaryNote = "Mobile Data inactive; running on Wi-Fi only."
+                } else if (cellularNetwork != null) {
+                    primaryNetwork = cellularNetwork
+                    primaryIsMetered = true
+                    wifiWorkerCount = 0
+                    cellularWorkerCount = initialTask.threadCount
+                    bondingSummaryNote = "Wi-Fi inactive; running on Mobile Data only."
+                } else {
+                    dao.updateTaskStatus(
+                        taskId = taskId,
+                        status = DownloadStatus.PAUSED,
+                        error = null,
+                        note = "No active Wi-Fi or Mobile Data connection."
+                    )
+                    return@withContext
+                }
+            } else {
+                val resolved = resolveNetworkForPolicy(initialTask.connectionPolicy)
+                if (resolved == null) {
+                    val msg = when (initialTask.connectionPolicy) {
+                        DownloadConnectionPolicy.WIFI_ONLY -> "Waiting for Wi-Fi connection (Wi-Fi Only mode)."
+                        DownloadConnectionPolicy.MOBILE_DATA -> "Mobile data network unavailable."
+                        else -> "No active internet connection."
+                    }
+                    dao.updateTaskStatus(
+                        taskId = taskId,
+                        status = DownloadStatus.PAUSED,
+                        error = null,
+                        note = msg
+                    )
+                    return@withContext
+                }
+                primaryNetwork = resolved.first
+                primaryIsMetered = resolved.second
+            }
 
             dao.updateTaskStatus(
                 taskId = taskId,
@@ -183,19 +252,27 @@ class DownloadEngine(
                 note = "Checking HTTP Range & ETag headers..."
             )
 
-            val probe = probeRemoteFile(initialTask.url, network)
+            val probe = probeRemoteFile(initialTask.url, primaryNetwork)
             val existingSegments = dao.getSegmentsForTask(taskId)
             val finalFile = File(initialTask.finalFilePath)
             finalFile.parentFile?.mkdirs()
             val partFile = File("${initialTask.finalFilePath}.part")
 
-            var statusNote: String? = if (!probe.supportsRanges) {
-                "Server does not support HTTP Range requests; using single-stream download."
-            } else {
-                null
+            val trueDualBondingActive = wantsBonded &&
+                wifiNetwork != null &&
+                cellularNetwork != null &&
+                probe.supportsRanges
+
+            var statusNote: String? = when {
+                wantsBonded && !probe.supportsRanges ->
+                    "Server does not support HTTP Range requests; native Wi-Fi + Mobile download bonding is unavailable (use Relay VPN for single-stream bonding)."
+                trueDualBondingActive ->
+                    bondingSummaryNote ?: "Bonded Wi-Fi + Mobile Data dynamic segmentation active."
+                !probe.supportsRanges ->
+                    "Server does not support HTTP Range requests; using single-stream download."
+                else -> bondingSummaryNote
             }
 
-            // Decide whether we can resume existing segments or must initialize fresh ones
             val canResume = existingSegments.isNotEmpty() &&
                 partFile.exists() &&
                 DownloadMath.canSafelyResume(
@@ -241,9 +318,15 @@ class DownloadEngine(
                     partFile.delete()
                     statusNote = "Remote file changed or server lacks resume support; restarted cleanly."
                 }
+                // For dual-path bonding, create finer segments (up to 16) so faster path dynamically pulls more chunks
+                val plannedChunkCount = if (trueDualBondingActive) {
+                    (initialTask.threadCount * 2).coerceIn(8, 16)
+                } else {
+                    initialTask.threadCount
+                }
                 val specs = DownloadMath.planSegments(
                     totalBytes = activeTask.totalBytes,
-                    requestedThreads = activeTask.threadCount,
+                    requestedThreads = plannedChunkCount,
                     supportsRanges = activeTask.supportsRanges
                 )
                 val freshSegments = specs.map { spec ->
@@ -271,14 +354,12 @@ class DownloadEngine(
                 dao.updateTask(activeTask)
             }
 
-            val client = buildClient(network)
             val totalDownloadedCounter = AtomicLong(segments.sumOf { it.downloadedBytes })
             val sessionMobileDelta = AtomicLong(0L)
             val initialMobileBytes = activeTask.mobileBytesUsed
             val running = AtomicBoolean(true)
 
             coroutineScope {
-                // Periodic progress persistence + live speed reporter
                 val monitorJob = launch(Dispatchers.IO) {
                     var prevBytes = totalDownloadedCounter.get()
                     var prevMobile = 0L
@@ -312,7 +393,72 @@ class DownloadEngine(
                 }
 
                 try {
-                    if (activeTask.supportsRanges && segments.size > 1) {
+                    if (trueDualBondingActive && segments.size > 1 && wifiNetwork != null && cellularNetwork != null) {
+                        // True Dual-Path Dynamic Work-Stealing Bonded Engine
+                        val wifiClient = buildClient(wifiNetwork)
+                        val cellClient = buildClient(cellularNetwork)
+                        val pendingQueue = ConcurrentLinkedQueue<DownloadSegmentEntity>(
+                            segments.filter { it.status != SegmentStatus.COMPLETED }
+                        )
+                        val segmentRetries = ConcurrentHashMap<Long, Int>()
+                        val wifiHealthy = AtomicBoolean(true)
+                        val cellHealthy = AtomicBoolean(true)
+                        val fatalError = AtomicReference<Exception?>(null)
+
+                        val workers = mutableListOf<kotlinx.coroutines.Deferred<Unit>>()
+
+                        repeat(wifiWorkerCount) {
+                            workers.add(
+                                async(Dispatchers.IO) {
+                                    runBondedWorkerLoop(
+                                        client = wifiClient,
+                                        isMeteredPath = false,
+                                        ownHealthy = wifiHealthy,
+                                        otherHealthy = cellHealthy,
+                                        task = activeTask,
+                                        partFile = partFile,
+                                        pendingQueue = pendingQueue,
+                                        segmentRetries = segmentRetries,
+                                        callList = callList,
+                                        totalCounter = totalDownloadedCounter,
+                                        mobileCounter = sessionMobileDelta,
+                                        fatalError = fatalError
+                                    )
+                                }
+                            )
+                        }
+
+                        repeat(cellularWorkerCount) {
+                            workers.add(
+                                async(Dispatchers.IO) {
+                                    runBondedWorkerLoop(
+                                        client = cellClient,
+                                        isMeteredPath = true,
+                                        ownHealthy = cellHealthy,
+                                        otherHealthy = wifiHealthy,
+                                        task = activeTask,
+                                        partFile = partFile,
+                                        pendingQueue = pendingQueue,
+                                        segmentRetries = segmentRetries,
+                                        callList = callList,
+                                        totalCounter = totalDownloadedCounter,
+                                        mobileCounter = sessionMobileDelta,
+                                        fatalError = fatalError
+                                    )
+                                }
+                            )
+                        }
+
+                        workers.awaitAll()
+                        fatalError.get()?.let { throw it }
+
+                        val unfinished = dao.getSegmentsForTask(taskId)
+                            .count { it.status != SegmentStatus.COMPLETED }
+                        if (unfinished > 0) {
+                            throw IOException("$unfinished bonded segment(s) could not be completed on either network.")
+                        }
+                    } else if (activeTask.supportsRanges && segments.size > 1) {
+                        val client = buildClient(primaryNetwork)
                         val segmentJobs = segments
                             .filter { it.status != SegmentStatus.COMPLETED }
                             .map { segment ->
@@ -323,14 +469,16 @@ class DownloadEngine(
                                         segment = segment,
                                         partFile = partFile,
                                         callList = callList,
-                                        isMetered = isMetered,
+                                        isMetered = primaryIsMetered,
                                         totalCounter = totalDownloadedCounter,
-                                        mobileCounter = sessionMobileDelta
+                                        mobileCounter = sessionMobileDelta,
+                                        maxRetries = 4
                                     )
                                 }
                             }
                         segmentJobs.awaitAll()
                     } else {
+                        val client = buildClient(primaryNetwork)
                         val singleSeg = segments.first()
                         downloadSingleStream(
                             client = client,
@@ -338,7 +486,7 @@ class DownloadEngine(
                             segment = singleSeg,
                             partFile = partFile,
                             callList = callList,
-                            isMetered = isMetered,
+                            isMetered = primaryIsMetered,
                             totalCounter = totalDownloadedCounter,
                             mobileCounter = sessionMobileDelta
                         )
@@ -350,7 +498,6 @@ class DownloadEngine(
                 }
             }
 
-            // Finalize & SHA-256 integrity verification
             dao.updateTaskStatus(
                 taskId = taskId,
                 status = DownloadStatus.VERIFYING,
@@ -370,13 +517,14 @@ class DownloadEngine(
             val finalSize = finalFile.length()
             val actualSha256 = DownloadMath.computeSha256(finalFile)
             val verified = DownloadMath.verifySha256(actualSha256, activeTask.expectedSha256)
+            val finalMobile = initialMobileBytes + sessionMobileDelta.get()
             val integrityNote = when (verified) {
                 true -> "SHA-256 verified successfully."
                 false -> "SHA-256 mismatch! File differs from expected checksum."
-                null -> if (!activeTask.supportsRanges) {
-                    "Completed (single-stream server; SHA-256 recorded)."
-                } else {
-                    "Completed with ${segments.size} parallel segments."
+                null -> when {
+                    trueDualBondingActive -> "Completed via Wi-Fi + Mobile bonding (${segments.size} segments)."
+                    !activeTask.supportsRanges -> "Completed (single-stream server; SHA-256 recorded)."
+                    else -> "Completed with ${segments.size} parallel segments."
                 }
             }
 
@@ -384,7 +532,7 @@ class DownloadEngine(
                 status = if (verified == false) DownloadStatus.FAILED else DownloadStatus.COMPLETED,
                 totalBytes = finalSize,
                 downloadedBytes = finalSize,
-                mobileBytesUsed = initialMobileBytes + sessionMobileDelta.get(),
+                mobileBytesUsed = finalMobile,
                 speedBytesPerSec = 0L,
                 actualSha256 = actualSha256,
                 integrityVerified = verified,
@@ -414,7 +562,67 @@ class DownloadEngine(
             )
         } finally {
             cancelNetworkCalls(taskId)
+            if (heldDualLease) {
+                dualAcquisition.releaseLease()
+            }
             onSpeedSample(taskId, 0L)
+        }
+    }
+
+    /**
+     * Pulls segments dynamically from the shared queue. If a segment fails on this network,
+     * its latest byte progress is re-queued so workers on the other available network recover it.
+     */
+    private suspend fun runBondedWorkerLoop(
+        client: OkHttpClient,
+        isMeteredPath: Boolean,
+        ownHealthy: AtomicBoolean,
+        otherHealthy: AtomicBoolean,
+        task: DownloadTaskEntity,
+        partFile: File,
+        pendingQueue: ConcurrentLinkedQueue<DownloadSegmentEntity>,
+        segmentRetries: ConcurrentHashMap<Long, Int>,
+        callList: CopyOnWriteArrayList<Call>,
+        totalCounter: AtomicLong,
+        mobileCounter: AtomicLong,
+        fatalError: AtomicReference<Exception?>
+    ) {
+        while (fatalError.get() == null) {
+            val seg = pendingQueue.poll() ?: break
+            val latestSeg = dao.getSegmentsForTask(task.id).firstOrNull { it.id == seg.id } ?: seg
+            if (latestSeg.status == SegmentStatus.COMPLETED) continue
+
+            try {
+                downloadRangeSegment(
+                    client = client,
+                    task = task,
+                    segment = latestSeg,
+                    partFile = partFile,
+                    callList = callList,
+                    isMetered = isMeteredPath,
+                    totalCounter = totalCounter,
+                    mobileCounter = mobileCounter,
+                    maxRetries = 2
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                val tries = segmentRetries.merge(seg.id, 1, Int::plus) ?: 1
+                val updatedSeg = dao.getSegmentsForTask(task.id).firstOrNull { it.id == seg.id } ?: latestSeg
+                if (tries <= 5 && otherHealthy.get()) {
+                    // Mark this path degraded so the surviving interface picks up the re-queued segment
+                    pendingQueue.offer(updatedSeg)
+                    ownHealthy.set(false)
+                    delay(900L)
+                    break
+                } else if (tries <= 3) {
+                    pendingQueue.offer(updatedSeg)
+                    delay(1_200L)
+                } else {
+                    fatalError.compareAndSet(null, e)
+                    break
+                }
+            }
         }
     }
 
@@ -426,9 +634,9 @@ class DownloadEngine(
         callList: CopyOnWriteArrayList<Call>,
         isMetered: Boolean,
         totalCounter: AtomicLong,
-        mobileCounter: AtomicLong
+        mobileCounter: AtomicLong,
+        maxRetries: Int
     ) {
-        val maxRetries = 4
         var segDownloaded = segment.downloadedBytes
         val segLength = (segment.endByte - segment.startByte) + 1L
         if (segDownloaded >= segLength) {
@@ -500,7 +708,7 @@ class DownloadEngine(
                 lastException = e
                 dao.updateSegmentProgress(segment.id, segDownloaded, SegmentStatus.PAUSED)
                 if (attempt < maxRetries) {
-                    delay(attempt * 1_200L)
+                    delay(attempt * 1_000L)
                 }
             } finally {
                 callList.remove(call)
@@ -596,7 +804,7 @@ class DownloadEngine(
         val active = connectivityManager.activeNetwork
         val activeCaps = active?.let { connectivityManager.getNetworkCapabilities(it) }
 
-        if (policy == DownloadConnectionPolicy.AUTO) {
+        if (policy == DownloadConnectionPolicy.AUTO || policy == DownloadConnectionPolicy.BONDED_WIFI_MOBILE) {
             if (active != null && activeCaps != null &&
                 activeCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             ) {

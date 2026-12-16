@@ -49,6 +49,9 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.wifix.app.data.db.DownloadConnectionPolicy
+import com.wifix.app.ui.bonding.BondingScreen
+import com.wifix.app.ui.bonding.BondingViewModel
 import com.wifix.app.ui.components.FloatingGlassNavBar
 import com.wifix.app.ui.components.FloatingNavItem
 import com.wifix.app.ui.components.GlassCard
@@ -76,10 +79,10 @@ enum class WiFiXDestination(
     DOWNLOADS("downloads", "Downloads", "Downloads", Icons.Rounded.Download, "Phase 3 Active"),
     BROWSER("browser", "Browser", "Browser", Icons.Rounded.Public, "Scheduled for Phase 5"),
     WIFI_OPT("wifi_opt", "Wi-Fi Optimisation", "Wi-Fi", Icons.Rounded.Wifi, "Scheduled for Phase 6"),
-    BONDING("bonding", "Network Bonding", "Bonding", Icons.Rounded.Hub, "Scheduled for Phase 4"),
+    BONDING("bonding", "Network Bonding", "Bonding", Icons.Rounded.Hub, "Phase 4 Active"),
     ROUTER("router", "Router Manager", "Router", Icons.Rounded.Router, "Scheduled for Phase 6"),
     AI_DOCTOR("ai_doctor", "AI Network Doctor", "Doctor", Icons.Rounded.AutoAwesome, "Scheduled for Phase 7"),
-    SETTINGS("settings", "Settings", "Settings", Icons.Rounded.Settings, "Phase 3 Active")
+    SETTINGS("settings", "Settings", "Settings", Icons.Rounded.Settings, "Phase 4 Active")
 }
 
 private val FloatingDockItems = listOf(
@@ -96,7 +99,9 @@ fun WiFiXApp(
     dashboardViewModel: DashboardViewModel,
     speedTestViewModel: SpeedTestViewModel,
     downloadsViewModel: DownloadsViewModel,
-    onRequestPermissions: () -> Unit
+    bondingViewModel: BondingViewModel,
+    onRequestPermissions: () -> Unit,
+    onRequestStartBondingVpn: () -> Unit
 ) {
     val navController = rememberNavController()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -107,6 +112,7 @@ fun WiFiXApp(
     val dashboardState by dashboardViewModel.uiState.collectAsStateWithLifecycle()
     val speedTestState by speedTestViewModel.uiState.collectAsStateWithLifecycle()
     val downloadsState by downloadsViewModel.uiState.collectAsStateWithLifecycle()
+    val bondingState by bondingViewModel.uiState.collectAsStateWithLifecycle()
 
     fun navigateTo(route: String) {
         navController.navigate(route) {
@@ -130,7 +136,7 @@ fun WiFiXApp(
                     modifier = Modifier.padding(horizontal = 20.dp)
                 )
                 Text(
-                    text = "Build 0.3.0 - Phase 3",
+                    text = "Build 0.4.0 - Phase 4",
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
                 )
@@ -232,6 +238,31 @@ fun WiFiXApp(
                             )
                         }
 
+                        composable(WiFiXDestination.BONDING.route) {
+                            BondingScreen(
+                                state = bondingState,
+                                onToggleDualPathLease = { bondingViewModel.toggleDualPathLease(it) },
+                                onRunBenchmark = { bondingViewModel.runDualPathBenchmark() },
+                                onLaunchBondedTestDownload = {
+                                    downloadsViewModel.requestNewDownload(
+                                        rawUrl = "https://speed.cloudflare.com/__down?bytes=50000000",
+                                        customFileName = "wifix_bonded_50MB.bin",
+                                        threadCount = 6,
+                                        connectionPolicy = DownloadConnectionPolicy.BONDED_WIFI_MOBILE,
+                                        expectedSha256 = null,
+                                        delayMinutes = 0L
+                                    )
+                                    navigateTo(WiFiXDestination.DOWNLOADS.route)
+                                },
+                                onSaveRelayConfig = { host, port, token ->
+                                    bondingViewModel.saveRelayConfig(host, port, token)
+                                },
+                                onProbeRelay = { bondingViewModel.probeRelayServer() },
+                                onRequestStartVpn = onRequestStartBondingVpn,
+                                onStopVpn = { bondingViewModel.stopRelayVpnTunnel() }
+                            )
+                        }
+
                         composable(WiFiXDestination.SETTINGS.route) {
                             SettingsScreen(
                                 state = dashboardState,
@@ -244,6 +275,7 @@ fun WiFiXApp(
                                 it != WiFiXDestination.DASHBOARD &&
                                     it != WiFiXDestination.SPEED_TEST &&
                                     it != WiFiXDestination.DOWNLOADS &&
+                                    it != WiFiXDestination.BONDING &&
                                     it != WiFiXDestination.SETTINGS
                             }
                             .forEach { dest ->
@@ -281,7 +313,7 @@ private fun SettingsScreen(
             Spacer(modifier = Modifier.height(10.dp))
             PermissionLine("Fine Location (Wi-Fi SSID / Band)", state.permissions.locationGranted)
             PermissionLine("Phone State (4G / 5G Detection)", state.permissions.phoneStateGranted)
-            PermissionLine("Notifications (Download Service)", state.permissions.notificationsGranted)
+            PermissionLine("Notifications (Foreground Services)", state.permissions.notificationsGranted)
             if (!state.permissions.allCoreGranted) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Button(onClick = onRequestPermissions) {
@@ -293,7 +325,7 @@ private fun SettingsScreen(
             Text(text = "Build & Architecture", style = MaterialTheme.typography.titleMedium)
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Phase 3 Active: Multi-threaded HTTP Range Download Engine, ETag/Last-Modified Resume, SHA-256 Verification, WorkManager Scheduler, Mobile Data Consent Guard, and Foreground Download Service.",
+                text = "Phase 4 Active: Simultaneous Wi-Fi + Mobile Data Download Bonding with dynamic work-stealing & failover, Android Keystore encrypted relay storage, optional VpnService dual-path tunnel, and complete Go relay server.",
                 style = MaterialTheme.typography.bodyMedium
             )
         }

@@ -19,6 +19,7 @@ object DownloadConnectionPolicy {
     const val AUTO = "AUTO"
     const val WIFI_ONLY = "WIFI_ONLY"
     const val MOBILE_DATA = "MOBILE_DATA"
+    const val BONDED_WIFI_MOBILE = "BONDED_WIFI_MOBILE"
 }
 
 object SegmentStatus {

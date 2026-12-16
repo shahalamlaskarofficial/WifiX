@@ -1,2 +1,4 @@
 -keep class com.wifix.app.core.network.** { *; }
 -keep class com.wifix.app.core.download.** { *; }
+-keep class com.wifix.app.core.bonding.** { *; }
+-keep class com.wifix.app.core.security.** { *; }

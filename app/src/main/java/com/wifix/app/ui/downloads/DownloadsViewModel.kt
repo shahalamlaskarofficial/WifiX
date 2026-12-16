@@ -122,7 +122,9 @@ class DownloadsViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             _uiState.update { it.copy(isProbingNewDownload = true, formMessage = null) }
 
-            val metered = controller.isConnectionMeteredForPolicy(effectivePolicy)
+            val usesCellular = effectivePolicy == DownloadConnectionPolicy.BONDED_WIFI_MOBILE ||
+                effectivePolicy == DownloadConnectionPolicy.MOBILE_DATA ||
+                controller.isConnectionMeteredForPolicy(effectivePolicy)
             val probe = runCatching { controller.probeUrl(url, effectivePolicy) }.getOrNull()
             val estimatedSize = probe?.contentLength ?: -1L
             val suggestedName = customFileName?.trim()?.takeIf { it.isNotEmpty() }
@@ -131,7 +133,7 @@ class DownloadsViewModel(application: Application) : AndroidViewModel(applicatio
             val needsConsent = delayMinutes == 0L &&
                 effectivePolicy != DownloadConnectionPolicy.WIFI_ONLY &&
                 DownloadMath.requiresMobileDataConsent(
-                    isMeteredConnection = metered,
+                    isMeteredConnection = usesCellular,
                     totalBytes = estimatedSize,
                     thresholdMb = currentSettings.mobileDataWarnThresholdMb,
                     alreadyApproved = false
@@ -161,7 +163,7 @@ class DownloadsViewModel(application: Application) : AndroidViewModel(applicatio
                 threadCount = threadCount,
                 connectionPolicy = effectivePolicy,
                 expectedSha256 = expectedSha256,
-                mobileDataApproved = !metered,
+                mobileDataApproved = !usesCellular,
                 delayMinutes = delayMinutes
             )
             _uiState.update { it.copy(isProbingNewDownload = false) }

@@ -1,5 +1,7 @@
 package com.wifix.app
 
+import android.app.Activity
+import android.net.VpnService
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -8,6 +10,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import com.wifix.app.core.permissions.PermissionHelper
+import com.wifix.app.ui.bonding.BondingViewModel
 import com.wifix.app.ui.dashboard.DashboardViewModel
 import com.wifix.app.ui.downloads.DownloadsViewModel
 import com.wifix.app.ui.navigation.WiFiXApp
@@ -19,11 +22,20 @@ class MainActivity : ComponentActivity() {
     private val dashboardViewModel: DashboardViewModel by viewModels()
     private val speedTestViewModel: SpeedTestViewModel by viewModels()
     private val downloadsViewModel: DownloadsViewModel by viewModels()
+    private val bondingViewModel: BondingViewModel by viewModels()
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         dashboardViewModel.refreshPermissions()
+    }
+
+    private val vpnConsentLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            bondingViewModel.startRelayVpnTunnel()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -39,8 +51,17 @@ class MainActivity : ComponentActivity() {
                     dashboardViewModel = dashboardViewModel,
                     speedTestViewModel = speedTestViewModel,
                     downloadsViewModel = downloadsViewModel,
+                    bondingViewModel = bondingViewModel,
                     onRequestPermissions = {
                         permissionLauncher.launch(PermissionHelper.requiredRuntimePermissions())
+                    },
+                    onRequestStartBondingVpn = {
+                        val prepareIntent = VpnService.prepare(this)
+                        if (prepareIntent != null) {
+                            vpnConsentLauncher.launch(prepareIntent)
+                        } else {
+                            bondingViewModel.startRelayVpnTunnel()
+                        }
                     }
                 )
             }

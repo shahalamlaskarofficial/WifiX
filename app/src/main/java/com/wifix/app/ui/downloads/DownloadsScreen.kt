@@ -383,9 +383,14 @@ private fun DownloadTaskCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.height(2.dp))
-                val modeTag = if (task.supportsRanges) "${task.threadCount}x Range" else "Single Stream"
+                val modeTag = when {
+                    task.connectionPolicy == DownloadConnectionPolicy.BONDED_WIFI_MOBILE && task.supportsRanges -> "Bonded Dual-Path"
+                    task.supportsRanges -> "${task.threadCount}x Range"
+                    else -> "Single Stream"
+                }
+                val mobileTag = if (task.mobileBytesUsed > 0L) " | Cell ${NetworkMath.formatByteSize(task.mobileBytesUsed)}" else ""
                 Text(
-                    text = "${task.category} | $modeTag | ${task.connectionPolicy.replace('_', ' ')}",
+                    text = "${task.category} | $modeTag$mobileTag",
                     color = WiFiXColors.TextMuted,
                     fontSize = 11.sp,
                     maxLines = 1,
@@ -607,9 +612,13 @@ private fun AddDownloadDialog(
                 }
 
                 Text(text = "Connection Policy", style = MaterialTheme.typography.labelMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     listOf(
                         DownloadConnectionPolicy.AUTO to "Auto",
+                        DownloadConnectionPolicy.BONDED_WIFI_MOBILE to "Wi-Fi + Mobile",
                         DownloadConnectionPolicy.WIFI_ONLY to "Wi-Fi Only",
                         DownloadConnectionPolicy.MOBILE_DATA to "Mobile"
                     ).forEach { (key, label) ->

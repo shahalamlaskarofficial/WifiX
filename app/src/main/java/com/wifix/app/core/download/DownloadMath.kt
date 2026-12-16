@@ -43,7 +43,7 @@ object DownloadMath {
         }
 
         val maxBySize = (totalBytes / MIN_SEGMENT_BYTES).toInt().coerceAtLeast(1)
-        val count = requestedThreads.coerceIn(1, 8).coerceAtMost(maxBySize)
+        val count = requestedThreads.coerceIn(1, 16).coerceAtMost(maxBySize)
         if (count <= 1) {
             return listOf(ByteSegmentSpec(index = 0, startByte = 0L, endByte = totalBytes - 1L))
         }
