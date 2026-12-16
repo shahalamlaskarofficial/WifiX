@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -157,7 +158,7 @@ fun DoctorScreen(
             )
         }
 
-        Spacer(modifier = Modifier.height(104.dp))
+        Spacer(modifier = Modifier.navigationBarsPadding().height(92.dp))
     }
 
     // Explicit User Approval Dialog before executing any optimisation action
@@ -231,7 +232,7 @@ private fun DiagnosticsTabContent(
 
         Spacer(modifier = Modifier.height(10.dp))
         Text(
-            text = report?.executiveSummary ?: "Tap Run Full Analysis to inspect Wi-Fi signal, router hop, bufferbloat, DNS, packet loss, and ISP speed delivery.",
+            text = report?.executiveSummary ?: "Tap Run Analysis to diagnose Wi-Fi, router latency, DNS, and ISP speed.",
             style = MaterialTheme.typography.bodyMedium
         )
         Spacer(modifier = Modifier.height(10.dp))
@@ -315,7 +316,7 @@ private fun DiagnosticsTabContent(
                 Text(text = "Supported Optimisation Actions", style = MaterialTheme.typography.titleMedium)
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "No change is applied automatically without your explicit approval.",
+                    text = "Every action requires your confirmation before running.",
                     style = MaterialTheme.typography.labelMedium
                 )
                 Spacer(modifier = Modifier.height(10.dp))
@@ -547,7 +548,7 @@ private fun AppUsageTabContent(
 
         if (!state.hasUsageAccess) {
             Text(
-                text = "Android protects per-app Wi-Fi and Mobile Data counters behind the Usage Access permission (PACKAGE_USAGE_STATS). Grant Usage Access to see which apps consume the most bandwidth.",
+                text = "Grant Usage Access to view 24-hour per-app Wi-Fi and Mobile Data consumption.",
                 style = MaterialTheme.typography.bodyMedium
             )
             Spacer(modifier = Modifier.height(10.dp))

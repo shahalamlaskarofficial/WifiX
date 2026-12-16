@@ -2,6 +2,7 @@ package com.wifix.app
 
 import com.wifix.app.core.browser.BrowserUtils
 import com.wifix.app.core.router.RouterProtocolUtils
+import com.wifix.app.core.security.AppMetadata
 import com.wifix.app.core.security.CacheSizeMath
 import com.wifix.app.data.prefs.BrowserSearchEngine
 import org.junit.Assert.assertEquals
@@ -53,5 +54,14 @@ class CacheAndSecurityAuditTest {
         )
         assertTrue(RouterProtocolUtils.isLocalLanHost("192.168.31.1"))
         assertFalse(RouterProtocolUtils.isLocalLanHost("1.1.1.1"))
+    }
+
+    @Test
+    fun appMetadata_containsDeveloperDetailsAndTerms() {
+        assertEquals("Shahalam Laskar", AppMetadata.DEVELOPER_NAME)
+        assertTrue(AppMetadata.DEVELOPER_EMAIL.contains("@"))
+        assertTrue(AppMetadata.DEVELOPER_GITHUB_URL.startsWith("https://github.com/"))
+        assertTrue(AppMetadata.termsPoints.size >= 4)
+        assertTrue(AppMetadata.TERMS_VERSION >= 1)
     }
 }

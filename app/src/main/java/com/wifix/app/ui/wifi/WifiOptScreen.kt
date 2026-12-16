@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -166,7 +168,7 @@ fun WifiOptScreen(
             )
         }
 
-        Spacer(modifier = Modifier.height(104.dp))
+        Spacer(modifier = Modifier.navigationBarsPadding().height(92.dp))
     }
 }
 
@@ -380,7 +382,7 @@ private fun WifiChannelsTabContent(
         }
         if (state.wifiHistory.isEmpty()) {
             Spacer(modifier = Modifier.height(4.dp))
-            Text(text = "Run diagnostics above to log Wi-Fi stability and router latency over time.", style = MaterialTheme.typography.bodyMedium)
+            Text(text = "Run diagnostics above to save Wi-Fi stability snapshots.", style = MaterialTheme.typography.bodyMedium)
         } else {
             state.wifiHistory.take(10).forEach { entry ->
                 WifiHistoryRow(entry)
@@ -411,7 +413,7 @@ private fun SmartDnsTabContent(
         }
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "Benchmarks real uncached RFC 1035 UDP DNS queries across major providers. Note: faster DNS reduces domain lookup delay and improves reliability/privacy, but does not increase raw ISP download bandwidth.",
+            text = "Benchmarks uncached UDP DNS latency & reliability. Faster DNS speeds up lookups, not raw ISP Mbps.",
             style = MaterialTheme.typography.bodyMedium
         )
         Spacer(modifier = Modifier.height(10.dp))
@@ -451,7 +453,7 @@ private fun SmartDnsTabContent(
             Text(text = "Apply System-Wide (Android Private DNS)", style = MaterialTheme.typography.titleMedium)
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Android restricts apps from editing Private DNS automatically. Copy this DNS-over-TLS hostname and paste it under Network & Internet -> Private DNS:",
+                text = "Copy this Private DNS hostname and paste it in Android Network Settings:",
                 style = MaterialTheme.typography.bodyMedium
             )
             Spacer(modifier = Modifier.height(8.dp))
@@ -465,18 +467,20 @@ private fun SmartDnsTabContent(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = { onCopyHostname(state.dnsPrefs.selectedDotHostname) },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Copy Hostname", maxLines = 1)
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("Copy Host", maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = onOpenAndroidDnsSettings,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
                     Text("DNS Settings", maxLines = 1)
                 }
             }
@@ -536,7 +540,7 @@ private fun MobileDataTabContent(
         }
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "Android APIs report radio type, link capacity, and signal strength. Apps cannot legally or technically override carrier throttling or force unsupported cellular bands.",
+            text = "Reports live 4G/5G telemetry from Android APIs (carrier limits cannot be bypassed).",
             color = WiFiXColors.TextMuted,
             fontSize = 11.sp
         )

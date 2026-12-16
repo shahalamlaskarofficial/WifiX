@@ -9,9 +9,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wifix.app.core.permissions.PermissionHelper
+import com.wifix.app.data.prefs.TermsPrefsStore
 import com.wifix.app.ui.bonding.BondingViewModel
 import com.wifix.app.ui.browser.BrowserViewModel
+import com.wifix.app.ui.components.WiFiXBackdrop
 import com.wifix.app.ui.dashboard.DashboardViewModel
 import com.wifix.app.ui.doctor.DoctorViewModel
 import com.wifix.app.ui.downloads.DownloadsViewModel
@@ -19,8 +24,10 @@ import com.wifix.app.ui.navigation.WiFiXApp
 import com.wifix.app.ui.router.RouterViewModel
 import com.wifix.app.ui.settings.SettingsViewModel
 import com.wifix.app.ui.speedtest.SpeedTestViewModel
+import com.wifix.app.ui.terms.TermsGateScreen
 import com.wifix.app.ui.theme.WiFiXTheme
 import com.wifix.app.ui.wifi.WifiOptViewModel
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -55,30 +62,47 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
 
+        val termsStore = TermsPrefsStore(applicationContext)
+
         setContent {
             WiFiXTheme {
-                WiFiXApp(
-                    dashboardViewModel = dashboardViewModel,
-                    speedTestViewModel = speedTestViewModel,
-                    downloadsViewModel = downloadsViewModel,
-                    bondingViewModel = bondingViewModel,
-                    browserViewModel = browserViewModel,
-                    wifiOptViewModel = wifiOptViewModel,
-                    routerViewModel = routerViewModel,
-                    doctorViewModel = doctorViewModel,
-                    settingsViewModel = settingsViewModel,
-                    onRequestPermissions = {
-                        permissionLauncher.launch(PermissionHelper.requiredRuntimePermissions())
-                    },
-                    onRequestStartBondingVpn = {
-                        val prepareIntent = VpnService.prepare(this)
-                        if (prepareIntent != null) {
-                            vpnConsentLauncher.launch(prepareIntent)
-                        } else {
-                            bondingViewModel.startRelayVpnTunnel()
+                // Null while loading from DataStore so the main app never flashes before acceptance
+                val termsAccepted: Boolean? by termsStore.isAcceptedFlow.collectAsStateWithLifecycle(initialValue = null)
+                val scope = rememberCoroutineScope()
+
+                when (termsAccepted) {
+                    null -> WiFiXBackdrop {}
+                    false -> TermsGateScreen(
+                        onAccept = {
+                            scope.launch { termsStore.acceptCurrentTerms() }
+                        },
+                        onDeclineExit = {
+                            finishAffinity()
                         }
-                    }
-                )
+                    )
+                    true -> WiFiXApp(
+                        dashboardViewModel = dashboardViewModel,
+                        speedTestViewModel = speedTestViewModel,
+                        downloadsViewModel = downloadsViewModel,
+                        bondingViewModel = bondingViewModel,
+                        browserViewModel = browserViewModel,
+                        wifiOptViewModel = wifiOptViewModel,
+                        routerViewModel = routerViewModel,
+                        doctorViewModel = doctorViewModel,
+                        settingsViewModel = settingsViewModel,
+                        onRequestPermissions = {
+                            permissionLauncher.launch(PermissionHelper.requiredRuntimePermissions())
+                        },
+                        onRequestStartBondingVpn = {
+                            val prepareIntent = VpnService.prepare(this)
+                            if (prepareIntent != null) {
+                                vpnConsentLauncher.launch(prepareIntent)
+                            } else {
+                                bondingViewModel.startRelayVpnTunnel()
+                            }
+                        }
+                    )
+                }
             }
         }
     }

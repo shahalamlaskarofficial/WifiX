@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -210,19 +212,21 @@ fun BondingScreen(
                     onClick = onRunBenchmark,
                     enabled = !state.isBenchmarking,
                     colors = ButtonDefaults.buttonColors(containerColor = WiFiXColors.AccentBlue),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Rounded.Radar, contentDescription = null, modifier = Modifier.size(17.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Benchmark Paths", maxLines = 1)
+                    Icon(Icons.Rounded.Radar, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("Benchmark", maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = onLaunchBondedTestDownload,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(17.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("50 MB Bonded", maxLines = 1)
+                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("50 MB Test", maxLines = 1)
                 }
             }
         }
@@ -270,7 +274,7 @@ fun BondingScreen(
 
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Direct multi-network downloads work without a server for HTTP Range files. For single-stream downloads, browsing, or calls, connect to your deployed Go relay server.",
+                text = "HTTP Range downloads bond directly on-device. Use your self-hosted Go relay for full-device VPN bonding.",
                 style = MaterialTheme.typography.bodyMedium
             )
 
@@ -282,6 +286,7 @@ fun BondingScreen(
                 OutlinedButton(
                     onClick = onProbeRelay,
                     enabled = state.relayConfig.isConfigured && !state.relayProbe.isProbing,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(if (state.relayProbe.isProbing) "Probing..." else "Test Relay", maxLines = 1)
@@ -292,6 +297,7 @@ fun BondingScreen(
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (state.tunnelStats.isRunning) WiFiXColors.StatusError else WiFiXColors.AccentViolet
                     ),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(
@@ -377,7 +383,7 @@ fun BondingScreen(
             )
         }
 
-        Spacer(modifier = Modifier.height(104.dp))
+        Spacer(modifier = Modifier.navigationBarsPadding().height(92.dp))
     }
 
     if (showRelayDialog) {

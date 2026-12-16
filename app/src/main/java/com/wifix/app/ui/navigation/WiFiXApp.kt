@@ -50,6 +50,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.wifix.app.BuildConfig
+import com.wifix.app.core.security.AppMetadata
 import com.wifix.app.core.automation.OptimisationProfile
 import com.wifix.app.core.doctor.DoctorActionType
 import com.wifix.app.core.doctor.NetworkDoctorInput
@@ -147,7 +148,7 @@ fun WiFiXApp(
                     modifier = Modifier.padding(horizontal = 20.dp)
                 )
                 Text(
-                    text = "Release v${BuildConfig.VERSION_NAME}",
+                    text = "v${BuildConfig.VERSION_NAME} • by ${AppMetadata.DEVELOPER_NAME}",
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
                 )

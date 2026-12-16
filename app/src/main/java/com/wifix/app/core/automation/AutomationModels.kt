@@ -13,7 +13,7 @@ enum class OptimisationProfile(
     BALANCED(
         id = "balanced",
         displayName = "Balanced Mode",
-        summary = "Optimises stability, releases idle dual-path cellular leases, and avoids unnecessary background load.",
+        summary = "Balanced speed & battery; releases idle cellular leases.",
         recommendedThreads = 4,
         maxConcurrentDownloads = 2,
         preferredRouterProfile = RouterQosProfile.BALANCED
@@ -21,7 +21,7 @@ enum class OptimisationProfile(
     GAMING(
         id = "gaming",
         displayName = "Gaming Mode",
-        summary = "Prioritises low latency and jitter, throttles parallel download concurrency, and applies OpenWrt Gaming SQM if available.",
+        summary = "Low latency & jitter; caps downloads to 1 stream + OpenWrt CAKE SQM.",
         recommendedThreads = 1,
         maxConcurrentDownloads = 1,
         preferredRouterProfile = RouterQosProfile.GAMING
@@ -29,7 +29,7 @@ enum class OptimisationProfile(
     DOWNLOAD(
         id = "download",
         displayName = "Download Mode",
-        summary = "Raises parallel HTTP Range threads to 6x, allows up to 3 concurrent transfers, and enables Wi-Fi + Mobile path readiness.",
+        summary = "6x parallel HTTP Range threads and up to 3 concurrent downloads.",
         recommendedThreads = 6,
         maxConcurrentDownloads = 3,
         preferredRouterProfile = null
@@ -37,7 +37,7 @@ enum class OptimisationProfile(
     STREAMING(
         id = "streaming",
         displayName = "Streaming Stability Mode",
-        summary = "Caps background download aggression (2x threads) to keep steady throughput and prevent video rebuffering.",
+        summary = "Caps background downloads (2x) for smooth buffer-free streaming.",
         recommendedThreads = 2,
         maxConcurrentDownloads = 1,
         preferredRouterProfile = RouterQosProfile.BALANCED
@@ -45,7 +45,7 @@ enum class OptimisationProfile(
     WORK_PRIORITY(
         id = "work_priority",
         displayName = "Work Priority Mode",
-        summary = "Balances steady calls and browsing with conservative 2x downloads and DNS/latency health checks.",
+        summary = "Steady video calls and browsing with conservative 2x downloads.",
         recommendedThreads = 2,
         maxConcurrentDownloads = 1,
         preferredRouterProfile = RouterQosProfile.BALANCED
@@ -53,7 +53,7 @@ enum class OptimisationProfile(
     PERSONAL_PRIORITY(
         id = "personal_priority",
         displayName = "Personal Priority Mode",
-        summary = "Prioritises selected personal devices using supported OpenWrt router QoS/SQM controls.",
+        summary = "Prioritises personal devices via supported OpenWrt QoS.",
         recommendedThreads = 4,
         maxConcurrentDownloads = 2,
         preferredRouterProfile = RouterQosProfile.PERSONAL_PRIORITY

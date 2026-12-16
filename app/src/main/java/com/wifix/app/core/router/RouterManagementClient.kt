@@ -141,7 +141,7 @@ class RouterManagementClient(
                             isReachable = true,
                             supportsApiAuth = false,
                             serverBanner = rootRes.serverHeader ?: "Jio Gateway HTTP ${rootRes.code}",
-                            summary = "JioFiber / AirFiber gateway detected at $baseUrl. ISP-locked Jio routers do not expose an open SQM/QoS API—open the router portal or MyJio app for authorized management."
+                            summary = "Jio Home Gateway detected at $baseUrl (Read-Only). Open the portal below to manage."
                         )
                     }
                     combined.contains("miwifi") || combined.contains("xiaoqiang") || combined.contains("xiaomi") -> {
@@ -174,7 +174,7 @@ class RouterManagementClient(
                             isReachable = true,
                             supportsApiAuth = false,
                             serverBanner = rootRes.serverHeader ?: "HTTP ${rootRes.code}",
-                            summary = "Router web portal reached at $baseUrl (HTTP ${rootRes.code}), but no OpenWrt ubus API is present. QoS controls remain disabled rather than simulated; tap Open Router Portal below."
+                            summary = "Gateway reached at $baseUrl (Read-Only). Open the router portal below for settings."
                         )
                     }
                 }
@@ -193,7 +193,7 @@ class RouterManagementClient(
                 isReachable = true,
                 supportsApiAuth = false,
                 serverBanner = if (sawSelfSignedHttps) "HTTPS (Self-Signed LAN Cert)" else "TCP 443 Open",
-                summary = "Router $host is reachable on HTTPS port 443, but uses a self-signed certificate that Android's strict TLS check rejects. Disable 'Use HTTPS' (try HTTP port 80) or open the router portal in your browser."
+                summary = "$host uses self-signed HTTPS (Read-Only). Open the router portal below to manage settings."
             )
         }
 

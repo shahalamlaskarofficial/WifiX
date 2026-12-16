@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -172,6 +174,7 @@ fun RouterScreen(
                 OutlinedButton(
                     onClick = onDetectCompatibility,
                     enabled = !state.isBusy,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("Detect API", maxLines = 1)
@@ -180,12 +183,13 @@ fun RouterScreen(
                     onClick = onConnectAndSync,
                     enabled = !state.isBusy,
                     colors = ButtonDefaults.buttonColors(containerColor = WiFiXColors.AccentBlue),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     if (state.isBusy) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
                     } else {
-                        Text("Login & Sync", maxLines = 1)
+                        Text("Login", maxLines = 1)
                     }
                 }
             }
@@ -193,14 +197,15 @@ fun RouterScreen(
             val portalTarget = state.compatibility.portalUrl ?: state.detectedGatewayIp?.let { "http://$it" }
             if (portalTarget != null) {
                 Spacer(modifier = Modifier.height(8.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(
                         onClick = { onOpenRouterPortal(portalTarget) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("In-App Portal", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("In-App", maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = {
@@ -210,9 +215,10 @@ fun RouterScreen(
                                 context.startActivity(intent)
                             }
                         },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Chrome / System", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Browser", maxLines = 1)
                     }
                 }
             }
@@ -242,7 +248,7 @@ fun RouterScreen(
                     val curDesc = cur?.let { "Current: ${it.qdisc} (${it.downloadKbps}/${it.uploadKbps} Kbps)" } ?: "SQM ready"
                     "$curDesc | Plan baseline: ${String.format(Locale.US, "%.0f/%.0f", state.ispPlan.subscribedDownloadMbps, state.ispPlan.subscribedUploadMbps)} Mbps. Automatic backup runs before every change."
                 } else {
-                    "Automated SQM writes require OpenWrt (luci-app-sqm). On stock MiWiFi/Jio/ISP routers, use 'Open Router Web Portal' above to configure QoS directly."
+                    "SQM writes require OpenWrt (luci-app-sqm). Use the portal buttons above on ISP routers."
                 },
                 style = MaterialTheme.typography.bodyMedium
             )
@@ -294,7 +300,7 @@ fun RouterScreen(
             Spacer(modifier = Modifier.height(6.dp))
             if (state.clients.isEmpty()) {
                 Text(
-                    text = "Authenticate with an OpenWrt router running luci-rpc to list active LAN devices and assign High/Medium/Low bandwidth limits.",
+                    text = "Log in to an OpenWrt router to view connected devices and set rate limits.",
                     style = MaterialTheme.typography.bodyMedium
                 )
             } else {
@@ -354,7 +360,7 @@ fun RouterScreen(
             Spacer(modifier = Modifier.height(6.dp))
             if (state.backups.isEmpty()) {
                 Text(
-                    text = "Configuration snapshots are saved automatically before every QoS change so you can roll back cleanly.",
+                    text = "Auto-backups are saved before every OpenWrt QoS edit for instant rollback.",
                     style = MaterialTheme.typography.bodyMedium
                 )
             } else {
@@ -377,12 +383,12 @@ fun RouterScreen(
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "WiFiX strictly restricts router connections to local RFC 1918 addresses, encrypts credentials with Android Keystore, and never attempts authentication bypasses or unauthorized edits.",
+                text = "Restricted to local RFC 1918 gateways with Keystore-encrypted credentials.",
                 style = MaterialTheme.typography.bodyMedium
             )
         }
 
-        Spacer(modifier = Modifier.height(104.dp))
+        Spacer(modifier = Modifier.navigationBarsPadding().height(92.dp))
     }
 
     if (showConfigDialog) {
