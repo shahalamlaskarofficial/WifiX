@@ -3,15 +3,13 @@ package com.wifix.app.ui.downloads
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.wifix.app.core.download.DownloadRepository
-import com.wifix.app.core.download.LiveDownloadMetrics
-import com.wifix.app.core.download.ProbeResult
-import com.wifix.app.core.network.ActiveTransportType
-import com.wifix.app.core.network.NetworkSnapshot
-import com.wifix.app.data.db.DownloadCategory
-import com.wifix.app.data.db.DownloadNetworkPolicy
-import com.wifix.app.data.db.DownloadSegmentEntity
+import com.wifix.app.core.download.DownloadCategory
+import com.wifix.app.core.download.DownloadManagerController
+import com.wifix.app.core.download.DownloadMath
+import com.wifix.app.data.db.DownloadConnectionPolicy
+import com.wifix.app.data.db.DownloadStatus
 import com.wifix.app.data.db.DownloadTaskEntity
+import com.wifix.app.data.prefs.DownloadSettings
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,31 +17,53 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-data class PendingMobileConfirmation(
+data class PendingMobileConsent(
     val url: String,
+    val fileName: String?,
+    val estimatedBytes: Long,
     val threadCount: Int,
-    val networkPolicy: DownloadNetworkPolicy,
+    val connectionPolicy: String,
     val expectedSha256: String?,
-    val delayMinutes: Long,
-    val probe: ProbeResult?
+    val delayMinutes: Long
 )
 
 data class DownloadsUiState(
     val tasks: List<DownloadTaskEntity> = emptyList(),
-    val segmentsByTask: Map<Long, List<DownloadSegmentEntity>> = emptyMap(),
-    val liveMetrics: Map<Long, LiveDownloadMetrics> = emptyMap(),
-    val selectedCategory: DownloadCategory = DownloadCategory.ALL,
-    val maxConcurrent: Int = 2,
-    val mobileBytesSession: Long = 0L,
-    val customFolderLabel: String = "Downloads/WiFiX (Default)",
-    val isProbingUrl: Boolean = false,
-    val pendingMobileConfirmation: PendingMobileConfirmation? = null,
-    val feedbackMessage: String? = null
-)
+    val selectedCategory: String = DownloadCategory.ALL,
+    val settings: DownloadSettings = DownloadSettings(),
+    val speedHistoryMbps: List<Double> = List(28) { 0.0 },
+    val isProbingNewDownload: Boolean = false,
+    val pendingMobileConsent: PendingMobileConsent? = null,
+    val formMessage: String? = null
+) {
+    val filteredTasks: List<DownloadTaskEntity>
+        get() = if (selectedCategory == DownloadCategory.ALL) {
+            tasks
+        } else {
+            tasks.filter { it.category.equals(selectedCategory, ignoreCase = true) }
+        }
+
+    val activeSpeedBytesPerSec: Long
+        get() = tasks
+            .filter { it.status == DownloadStatus.DOWNLOADING }
+            .sumOf { it.speedBytesPerSec }
+
+    val activeCount: Int
+        get() = tasks.count {
+            it.status == DownloadStatus.DOWNLOADING ||
+                it.status == DownloadStatus.PROBING ||
+                it.status == DownloadStatus.VERIFYING
+        }
+
+    val queuedCount: Int
+        get() = tasks.count {
+            it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.SCHEDULED
+        }
+}
 
 class DownloadsViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val repository = DownloadRepository.getInstance(application)
+    private val controller = DownloadManagerController.getInstance(application)
 
     private val _uiState = MutableStateFlow(DownloadsUiState())
     val uiState: StateFlow<DownloadsUiState> = _uiState.asStateFlow()
@@ -51,123 +71,148 @@ class DownloadsViewModel(application: Application) : AndroidViewModel(applicatio
     init {
         viewModelScope.launch {
             combine(
-                repository.tasksFlow,
-                repository.segmentsFlow,
-                repository.liveMetrics,
-                repository.mobileBytesConsumed,
-                repository.maxConcurrent
-            ) { tasks, segments, metrics, mobileBytes, maxConc ->
-                val grouped = segments.groupBy { it.taskId }
-                _uiState.value.copy(
-                    tasks = tasks,
-                    segmentsByTask = grouped,
-                    liveMetrics = metrics,
-                    mobileBytesSession = mobileBytes,
-                    maxConcurrent = maxConc
-                )
-            }.collect { updated ->
-                _uiState.value = updated
+                controller.tasksFlow,
+                controller.settingsFlow,
+                controller.aggregateSpeedHistoryMbps
+            ) { tasks, settings, speedHistory ->
+                Triple(tasks, settings, speedHistory)
+            }.collect { (tasks, settings, speedHistory) ->
+                _uiState.update { state ->
+                    state.copy(
+                        tasks = tasks,
+                        settings = settings,
+                        speedHistoryMbps = speedHistory
+                    )
+                }
             }
         }
     }
 
-    fun selectCategory(category: DownloadCategory) {
+    fun selectCategory(category: String) {
         _uiState.update { it.copy(selectedCategory = category) }
     }
 
-    fun setMaxConcurrent(count: Int) {
-        repository.setMaxConcurrent(count)
+    fun clearMessage() {
+        _uiState.update { it.copy(formMessage = null) }
     }
 
-    fun setCustomDownloadFolder(uriString: String?, displayLabel: String) {
-        repository.setCustomFolderUri(uriString)
-        _uiState.update { it.copy(customFolderLabel = displayLabel) }
-    }
-
-    fun clearFeedback() {
-        _uiState.update { it.copy(feedbackMessage = null) }
-    }
-
-    fun submitNewDownload(
+    fun requestNewDownload(
         rawUrl: String,
+        customFileName: String?,
         threadCount: Int,
-        networkPolicy: DownloadNetworkPolicy,
+        connectionPolicy: String,
         expectedSha256: String?,
-        delayMinutes: Long,
-        networkSnapshot: NetworkSnapshot
+        delayMinutes: Long
     ) {
         val url = rawUrl.trim()
         if (!url.startsWith("https://")) {
-            _uiState.update { it.copy(feedbackMessage = "Enter a valid https:// download URL.") }
+            _uiState.update {
+                it.copy(formMessage = "Only secure https:// download URLs are permitted.")
+            }
             return
         }
 
-        val onMeteredCellular = networkSnapshot.activeTransport == ActiveTransportType.CELLULAR ||
-            (networkSnapshot.isMetered && !networkSnapshot.wifi.isConnected)
+        val currentSettings = _uiState.value.settings
+        val effectivePolicy = if (currentSettings.wifiOnlyGlobal) {
+            DownloadConnectionPolicy.WIFI_ONLY
+        } else {
+            connectionPolicy
+        }
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isProbingUrl = true, feedbackMessage = null) }
-            val probe = runCatching { repository.inspectUrl(url) }.getOrNull()
-            _uiState.update { it.copy(isProbingUrl = false) }
+            _uiState.update { it.copy(isProbingNewDownload = true, formMessage = null) }
 
-            val isLargeOrUnknown = probe == null || probe.totalBytes <= 0L || probe.totalBytes >= 20L * 1024L * 1024L
+            val metered = controller.isConnectionMeteredForPolicy(effectivePolicy)
+            val probe = runCatching { controller.probeUrl(url, effectivePolicy) }.getOrNull()
+            val estimatedSize = probe?.contentLength ?: -1L
+            val suggestedName = customFileName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: probe?.suggestedFileName
 
-            if (onMeteredCellular && networkPolicy != DownloadNetworkPolicy.WIFI_ONLY && delayMinutes == 0L && isLargeOrUnknown) {
+            val needsConsent = delayMinutes == 0L &&
+                effectivePolicy != DownloadConnectionPolicy.WIFI_ONLY &&
+                DownloadMath.requiresMobileDataConsent(
+                    isMeteredConnection = metered,
+                    totalBytes = estimatedSize,
+                    thresholdMb = currentSettings.mobileDataWarnThresholdMb,
+                    alreadyApproved = false
+                )
+
+            if (needsConsent) {
                 _uiState.update {
                     it.copy(
-                        pendingMobileConfirmation = PendingMobileConfirmation(
+                        isProbingNewDownload = false,
+                        pendingMobileConsent = PendingMobileConsent(
                             url = url,
+                            fileName = suggestedName,
+                            estimatedBytes = estimatedSize,
                             threadCount = threadCount,
-                            networkPolicy = networkPolicy,
+                            connectionPolicy = effectivePolicy,
                             expectedSha256 = expectedSha256,
-                            delayMinutes = delayMinutes,
-                            probe = probe
+                            delayMinutes = delayMinutes
                         )
                     )
                 }
                 return@launch
             }
 
-            repository.enqueueDownload(
+            controller.enqueueDownload(
                 url = url,
+                customFileName = suggestedName,
                 threadCount = threadCount,
-                networkPolicy = networkPolicy,
+                connectionPolicy = effectivePolicy,
                 expectedSha256 = expectedSha256,
-                delayMinutes = delayMinutes,
-                preProbed = probe
+                mobileDataApproved = !metered,
+                delayMinutes = delayMinutes
             )
-            _uiState.update {
-                it.copy(
-                    feedbackMessage = if (delayMinutes > 0L) {
-                        "Scheduled download to start in $delayMinutes min."
-                    } else {
-                        "Added to parallel download queue."
-                    }
-                )
-            }
+            _uiState.update { it.copy(isProbingNewDownload = false) }
         }
     }
 
-    fun confirmMobileDownload() {
-        val pending = _uiState.value.pendingMobileConfirmation ?: return
-        _uiState.update { it.copy(pendingMobileConfirmation = null) }
+    fun confirmMobileDataConsent() {
+        val pending = _uiState.value.pendingMobileConsent ?: return
+        _uiState.update { it.copy(pendingMobileConsent = null) }
         viewModelScope.launch {
-            repository.enqueueDownload(
+            controller.enqueueDownload(
                 url = pending.url,
+                customFileName = pending.fileName,
                 threadCount = pending.threadCount,
-                networkPolicy = DownloadNetworkPolicy.MOBILE_ALLOWED,
+                connectionPolicy = pending.connectionPolicy,
                 expectedSha256 = pending.expectedSha256,
-                delayMinutes = pending.delayMinutes,
-                preProbed = pending.probe
+                mobileDataApproved = true,
+                delayMinutes = pending.delayMinutes
             )
         }
     }
 
-    fun dismissMobileDownload() {
-        _uiState.update { it.copy(pendingMobileConfirmation = null) }
+    fun switchPendingToWifiOnly() {
+        val pending = _uiState.value.pendingMobileConsent ?: return
+        _uiState.update { it.copy(pendingMobileConsent = null) }
+        viewModelScope.launch {
+            controller.enqueueDownload(
+                url = pending.url,
+                customFileName = pending.fileName,
+                threadCount = pending.threadCount,
+                connectionPolicy = DownloadConnectionPolicy.WIFI_ONLY,
+                expectedSha256 = pending.expectedSha256,
+                mobileDataApproved = false,
+                delayMinutes = pending.delayMinutes
+            )
+        }
     }
 
-    fun pauseDownload(taskId: Long) = repository.pauseDownload(taskId)
-    fun resumeOrRetry(taskId: Long) = repository.resumeOrRetryDownload(taskId)
-    fun deleteDownload(taskId: Long) = repository.deleteDownload(taskId)
+    fun dismissMobileConsent() {
+        _uiState.update { it.copy(pendingMobileConsent = null) }
+    }
+
+    fun pauseDownload(taskId: Long) = controller.pauseDownload(taskId)
+
+    fun resumeDownload(taskId: Long) = controller.resumeOrStart(taskId, approveMobileData = true)
+
+    fun deleteDownload(taskId: Long) = controller.deleteDownload(taskId, deleteFiles = true)
+
+    fun updateSettings(settings: DownloadSettings) = controller.updateSettings(settings)
+
+    fun currentDownloadFolderPath(): String {
+        return controller.resolveDownloadDirectory(_uiState.value.settings.saveSubfolder).absolutePath
+    }
 }

@@ -59,17 +59,13 @@ fun DashboardScreen(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Header Row
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "WiFiX",
-                    style = MaterialTheme.typography.headlineSmall
-                )
+                Text(text = "WiFiX", style = MaterialTheme.typography.headlineSmall)
                 Text(
                     text = "Real-Time Network Telemetry",
                     style = MaterialTheme.typography.bodyMedium,
@@ -110,7 +106,7 @@ fun DashboardScreen(
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Android requires Location permission for Wi-Fi SSID/band details and Phone State for 4G/5G detection.",
+                    text = "Android requires Location permission for Wi-Fi SSID/band details, Phone State for 4G/5G detection, and Notifications for download progress.",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Spacer(modifier = Modifier.height(10.dp))
@@ -123,17 +119,13 @@ fun DashboardScreen(
             }
         }
 
-        // Live Throughput & Sparkline Card
         GlassCard(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Live Bandwidth",
-                    style = MaterialTheme.typography.titleMedium
-                )
+                Text(text = "Live Bandwidth", style = MaterialTheme.typography.titleMedium)
                 Text(
                     text = "Session: ${NetworkMath.formatByteSize(state.traffic.totalSessionRxBytes)} down",
                     style = MaterialTheme.typography.labelMedium,
@@ -167,7 +159,6 @@ fun DashboardScreen(
             )
         }
 
-        // Latency, Jitter & Stability Card
         GlassCard(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -247,7 +238,6 @@ fun DashboardScreen(
             }
         }
 
-        // Equal-height Dual-Interface Breakdown
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -267,11 +257,7 @@ fun DashboardScreen(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Wi-Fi",
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1
-                    )
+                    Text(text = "Wi-Fi", style = MaterialTheme.typography.titleMedium, maxLines = 1)
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 if (state.snapshot.wifi.isConnected) {
@@ -298,11 +284,7 @@ fun DashboardScreen(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Mobile",
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1
-                    )
+                    Text(text = "Mobile", style = MaterialTheme.typography.titleMedium, maxLines = 1)
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 if (state.snapshot.cellular.isConnected) {
@@ -312,17 +294,13 @@ fun DashboardScreen(
                         state.snapshot.cellular.signalStrengthDbm?.let { "$it dBm" } ?: "OS Auto"
                     )
                     DetailRow("Metered", if (state.snapshot.cellular.isMetered) "Yes" else "No")
-                    DetailRow(
-                        "Cap Est",
-                        "${state.snapshot.cellular.downstreamEstimateKbps / 1000} Mbps"
-                    )
+                    DetailRow("Cap Est", "${state.snapshot.cellular.downstreamEstimateKbps / 1000} Mbps")
                 } else {
                     Text(text = "Standby", style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
 
-        // System Status Strip
         GlassCard(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -362,7 +340,6 @@ fun DashboardScreen(
             }
         }
 
-        // Bottom clearance for the floating glass navigation pill
         Spacer(modifier = Modifier.height(104.dp))
     }
 }
@@ -402,17 +379,9 @@ private fun ThroughputColumn(
 }
 
 @Composable
-private fun MetricTile(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier
-) {
+private fun MetricTile(label: String, value: String, modifier: Modifier = Modifier) {
     Column(modifier = modifier) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            maxLines = 1
-        )
+        Text(text = label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = value,
@@ -434,12 +403,7 @@ private fun DetailRow(label: String, value: String) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = label,
-            color = WiFiXColors.TextMuted,
-            fontSize = 12.sp,
-            maxLines = 1
-        )
+        Text(text = label, color = WiFiXColors.TextMuted, fontSize = 12.sp, maxLines = 1)
         Spacer(modifier = Modifier.width(6.dp))
         Text(
             text = value,

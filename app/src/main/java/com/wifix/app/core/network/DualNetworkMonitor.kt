@@ -19,10 +19,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
-/**
- * Monitors the active default network alongside individual Wi-Fi and Cellular interfaces.
- * Uses passive NetworkCallbacks to keep battery usage minimal until active multi-network bonding is requested.
- */
 class DualNetworkMonitor(context: Context) {
 
     private val appContext = context.applicationContext
@@ -95,7 +91,6 @@ class DualNetworkMonitor(context: Context) {
             isRegistered = true
             refreshActiveSnapshot()
         } catch (_: SecurityException) {
-            // Gracefully handled; permission banner prompts user if required
         }
     }
 
@@ -146,12 +141,7 @@ class DualNetworkMonitor(context: Context) {
         }.getOrNull()
 
         val rawSsid = info?.ssid?.removeSurrounding("\"")
-        val cleanSsid = if (rawSsid.isNullOrBlank() || rawSsid == "<unknown ssid>") {
-            null
-        } else {
-            rawSsid
-        }
-
+        val cleanSsid = if (rawSsid.isNullOrBlank() || rawSsid == "<unknown ssid>") null else rawSsid
         val freq = info?.frequency?.takeIf { it > 0 }
         val rssi = info?.rssi?.takeIf { it != -127 }
             ?: caps.signalStrength.takeIf { it != NetworkCapabilities.SIGNAL_STRENGTH_UNSPECIFIED }
@@ -161,9 +151,6 @@ class DualNetworkMonitor(context: Context) {
         } else {
             "802.11"
         }
-
-        val rxSpeed = info?.rxLinkSpeedMbps?.takeIf { it > 0 }
-        val txSpeed = info?.txLinkSpeedMbps?.takeIf { it > 0 }
 
         _snapshot.update { current ->
             current.copy(
@@ -175,8 +162,8 @@ class DualNetworkMonitor(context: Context) {
                     frequencyMhz = freq,
                     band = NetworkMath.classifyWifiBand(freq),
                     linkSpeedMbps = info?.linkSpeed?.takeIf { it > 0 },
-                    rxLinkSpeedMbps = rxSpeed,
-                    txLinkSpeedMbps = txSpeed,
+                    rxLinkSpeedMbps = info?.rxLinkSpeedMbps?.takeIf { it > 0 },
+                    txLinkSpeedMbps = info?.txLinkSpeedMbps?.takeIf { it > 0 },
                     wifiStandard = standard,
                     downstreamEstimateKbps = caps.linkDownstreamBandwidthKbps,
                     upstreamEstimateKbps = caps.linkUpstreamBandwidthKbps,
@@ -187,9 +174,7 @@ class DualNetworkMonitor(context: Context) {
     }
 
     private fun updateCellular(network: Network, caps: NetworkCapabilities) {
-        val signal = caps.signalStrength.takeIf {
-            it != NetworkCapabilities.SIGNAL_STRENGTH_UNSPECIFIED
-        }
+        val signal = caps.signalStrength.takeIf { it != NetworkCapabilities.SIGNAL_STRENGTH_UNSPECIFIED }
         val generation = readCellularGeneration()
 
         _snapshot.update { current ->
@@ -214,9 +199,7 @@ class DualNetworkMonitor(context: Context) {
             appContext,
             Manifest.permission.READ_PHONE_STATE
         ) == PackageManager.PERMISSION_GRANTED
-
         if (!hasPhoneState) return "Permission Required"
-
         return try {
             when (telephonyManager.dataNetworkType) {
                 TelephonyManager.NETWORK_TYPE_NR -> "5G NR"
@@ -259,7 +242,6 @@ class DualNetworkMonitor(context: Context) {
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                     onCapabilities(network, caps)
                 }
-
                 override fun onLost(network: Network) {
                     onLostNetwork(network)
                 }
@@ -269,7 +251,6 @@ class DualNetworkMonitor(context: Context) {
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                     onCapabilities(network, caps)
                 }
-
                 override fun onLost(network: Network) {
                     onLostNetwork(network)
                 }

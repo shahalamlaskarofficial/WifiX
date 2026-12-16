@@ -1,23 +1,16 @@
 package com.wifix.app.core.network
 
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 object NetworkMath {
 
-    /**
-     * Converts Bytes per second (B/s) into Megabits per second (Mbps).
-     * 1 Byte = 8 bits; 1 Mbps = 1,000,000 bits/sec (networking standard).
-     */
     fun bytesPerSecToMbps(bytesPerSec: Long): Double {
         if (bytesPerSec <= 0L) return 0.0
         return (bytesPerSec * 8.0) / 1_000_000.0
     }
 
-    /**
-     * Converts Bytes per second (B/s) into Megabytes per second (MB/s).
-     * 1 MB = 1,048,576 bytes (MiB display convention used by OS download managers).
-     */
     fun bytesPerSecToMBps(bytesPerSec: Long): Double {
         if (bytesPerSec <= 0L) return 0.0
         return bytesPerSec / 1_048_576.0
@@ -33,9 +26,6 @@ object NetworkMath {
         }
     }
 
-    /**
-     * Mean absolute deviation between consecutive RTT samples (ms).
-     */
     fun calculateJitterMs(rttsMs: List<Double>): Double {
         if (rttsMs.size < 2) return 0.0
         var sumDiff = 0.0
@@ -45,10 +35,6 @@ object NetworkMath {
         return sumDiff / (rttsMs.size - 1)
     }
 
-    /**
-     * Transparent, deterministic network stability score (0..100).
-     * Derived solely from real loss %, jitter, RTT, and Wi-Fi RSSI (when on Wi-Fi).
-     */
     fun calculateStabilityScore(
         isValidated: Boolean,
         lossPercent: Float,
@@ -58,36 +44,28 @@ object NetworkMath {
     ): Int {
         if (!isValidated) return 0
         var score = 100.0
-
-        // Penalize probe loss heavily
         score -= (lossPercent * 1.5)
-
-        // Penalize jitter above 5ms
         if (jitterMs != null && jitterMs > 5.0) {
             score -= ((jitterMs - 5.0) * 1.2).coerceAtMost(30.0)
         }
-
-        // Penalize high latency above 50ms
         if (averageRttMs != null && averageRttMs > 50.0) {
             score -= ((averageRttMs - 50.0) * 0.15).coerceAtMost(25.0)
         }
-
-        // Penalize weak Wi-Fi signal below -67 dBm
         if (wifiRssiDbm != null && wifiRssiDbm < -67) {
             val weakness = (-67 - wifiRssiDbm)
             score -= (weakness * 1.1).coerceAtMost(25.0)
         }
-
         return score.roundToInt().coerceIn(0, 100)
     }
 
     fun formatByteSize(bytes: Long): String {
+        if (bytes < 0L) return "Unknown"
         if (bytes < 1024L) return "$bytes B"
         val kb = bytes / 1024.0
-        if (kb < 1024.0) return String.format("%.1f KB", kb)
+        if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
         val mb = kb / 1024.0
-        if (mb < 1024.0) return String.format("%.2f MB", mb)
+        if (mb < 1024.0) return String.format(Locale.US, "%.2f MB", mb)
         val gb = mb / 1024.0
-        return String.format("%.2f GB", gb)
+        return String.format(Locale.US, "%.2f GB", gb)
     }
 }

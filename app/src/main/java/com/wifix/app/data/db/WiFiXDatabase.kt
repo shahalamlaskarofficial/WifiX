@@ -28,47 +28,42 @@ abstract class WiFiXDatabase : RoomDatabase() {
         private val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
-                    """
-                    CREATE TABLE IF NOT EXISTS `download_tasks` (
-                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
-                        `url` TEXT NOT NULL,
-                        `fileName` TEXT NOT NULL,
-                        `mimeType` TEXT NOT NULL,
-                        `category` TEXT NOT NULL,
-                        `status` TEXT NOT NULL,
-                        `totalBytes` INTEGER NOT NULL,
-                        `downloadedBytes` INTEGER NOT NULL,
-                        `supportsRange` INTEGER NOT NULL,
-                        `threadCount` INTEGER NOT NULL,
-                        `networkPolicy` TEXT NOT NULL,
-                        `etag` TEXT,
-                        `lastModified` TEXT,
-                        `partFilePath` TEXT NOT NULL,
-                        `destinationUri` TEXT,
-                        `destinationDisplay` TEXT NOT NULL,
-                        `expectedSha256` TEXT,
-                        `computedSha256` TEXT,
-                        `integrityVerified` INTEGER,
-                        `scheduledAtMs` INTEGER,
-                        `errorMessage` TEXT,
-                        `createdAtMs` INTEGER NOT NULL,
-                        `completedAtMs` INTEGER
-                    )
-                    """.trimIndent()
+                    "CREATE TABLE IF NOT EXISTS `download_tasks` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`url` TEXT NOT NULL, " +
+                        "`fileName` TEXT NOT NULL, " +
+                        "`saveDirectory` TEXT NOT NULL, " +
+                        "`finalFilePath` TEXT NOT NULL, " +
+                        "`category` TEXT NOT NULL, " +
+                        "`status` TEXT NOT NULL, " +
+                        "`totalBytes` INTEGER NOT NULL, " +
+                        "`downloadedBytes` INTEGER NOT NULL, " +
+                        "`mobileBytesUsed` INTEGER NOT NULL, " +
+                        "`speedBytesPerSec` INTEGER NOT NULL, " +
+                        "`threadCount` INTEGER NOT NULL, " +
+                        "`supportsRanges` INTEGER NOT NULL, " +
+                        "`eTag` TEXT, " +
+                        "`lastModified` TEXT, " +
+                        "`expectedSha256` TEXT, " +
+                        "`actualSha256` TEXT, " +
+                        "`integrityVerified` INTEGER, " +
+                        "`connectionPolicy` TEXT NOT NULL, " +
+                        "`mobileDataApproved` INTEGER NOT NULL, " +
+                        "`scheduledAtMs` INTEGER, " +
+                        "`errorMessage` TEXT, " +
+                        "`statusNote` TEXT, " +
+                        "`createdAtMs` INTEGER NOT NULL, " +
+                        "`updatedAtMs` INTEGER NOT NULL)"
                 )
                 db.execSQL(
-                    """
-                    CREATE TABLE IF NOT EXISTS `download_segments` (
-                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
-                        `taskId` INTEGER NOT NULL,
-                        `segmentIndex` INTEGER NOT NULL,
-                        `startByte` INTEGER NOT NULL,
-                        `endByte` INTEGER NOT NULL,
-                        `currentOffset` INTEGER NOT NULL,
-                        `completed` INTEGER NOT NULL,
-                        FOREIGN KEY(`taskId`) REFERENCES `download_tasks`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
-                    )
-                    """.trimIndent()
+                    "CREATE TABLE IF NOT EXISTS `download_segments` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`taskId` INTEGER NOT NULL, " +
+                        "`segmentIndex` INTEGER NOT NULL, " +
+                        "`startByte` INTEGER NOT NULL, " +
+                        "`endByte` INTEGER NOT NULL, " +
+                        "`downloadedBytes` INTEGER NOT NULL, " +
+                        "`status` TEXT NOT NULL)"
                 )
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS `index_download_segments_taskId` ON `download_segments` (`taskId`)"
@@ -84,6 +79,7 @@ abstract class WiFiXDatabase : RoomDatabase() {
                     "wifix.db"
                 )
                     .addMigrations(MIGRATION_1_2)
+                    .fallbackToDestructiveMigrationOnDowngrade()
                     .build()
                     .also { instance = it }
             }

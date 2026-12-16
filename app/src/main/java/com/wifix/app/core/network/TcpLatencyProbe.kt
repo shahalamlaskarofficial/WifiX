@@ -7,10 +7,6 @@ import kotlinx.coroutines.withContext
 import java.net.InetSocketAddress
 import java.net.Socket
 
-/**
- * Measures real TCP handshake RTT, jitter, and probe failure rate against an endpoint.
- * Accepts an explicit Android Network handle so Wi-Fi and Cellular can be benchmarked independently.
- */
 class TcpLatencyProbe {
 
     suspend fun measure(

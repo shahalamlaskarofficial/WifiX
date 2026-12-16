@@ -8,10 +8,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
 
-/**
- * Samples device-wide Rx/Tx byte counters via Android TrafficStats using monotonic clock deltas.
- * Automatically stops polling when the UI lifecycle collector is inactive to conserve battery.
- */
 class RealtimeTrafficMeter(
     private val intervalMs: Long = 1_000L
 ) {

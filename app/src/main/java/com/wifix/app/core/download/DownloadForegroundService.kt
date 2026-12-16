@@ -3,118 +3,158 @@ package com.wifix.app.core.download
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import com.wifix.app.MainActivity
+import com.wifix.app.R
 import com.wifix.app.core.network.NetworkMath
 import com.wifix.app.data.db.DownloadStatus
+import com.wifix.app.data.db.WiFiXDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.util.Locale
 
 class DownloadForegroundService : Service() {
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
-        createChannel()
-        startForeground(
-            NOTIFICATION_ID,
-            buildNotification("WiFiX Download Engine", "Preparing download queue...", 0, true),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-        )
+        createNotificationChannel()
+    }
 
-        val repo = DownloadRepository.getInstance(this)
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val initialNotification = buildNotification(
+            title = "WiFiX Download Engine",
+            text = "Preparing parallel download streams...",
+            progressPercent = -1
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID,
+                initialNotification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, initialNotification)
+        }
+
+        val dao = WiFiXDatabase.getInstance(applicationContext).downloadDao()
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
         serviceScope.launch {
-            combine(repo.tasksFlow, repo.liveMetrics) { tasks, metrics ->
-                Pair(tasks, metrics)
-            }.collect { (tasks, metrics) ->
+            dao.observeAllTasks().collectLatest { tasks ->
                 val active = tasks.filter {
-                    it.status == DownloadStatus.DOWNLOADING.name ||
-                        it.status == DownloadStatus.PROBING.name ||
-                        it.status == DownloadStatus.FINALIZING.name
+                    it.status == DownloadStatus.DOWNLOADING ||
+                        it.status == DownloadStatus.PROBING ||
+                        it.status == DownloadStatus.VERIFYING
                 }
+
                 if (active.isEmpty()) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
-                    return@collect
+                    return@collectLatest
                 }
 
-                val primary = active.first()
-                val live = metrics[primary.id]
-                val speedMbps = live?.let { NetworkMath.bytesPerSecToMbps(it.speedBytesPerSec) } ?: 0.0
-                val progress = if (primary.totalBytes > 0L) {
-                    ((primary.downloadedBytes * 100L) / primary.totalBytes).toInt().coerceIn(0, 100)
-                } else 0
+                val totalSpeedBps = active.sumOf { it.speedBytesPerSec }
+                val mbps = NetworkMath.bytesPerSecToMbps(totalSpeedBps)
+                val mBps = NetworkMath.bytesPerSecToMBps(totalSpeedBps)
+
+                val knownTotal = active.filter { it.totalBytes > 0L }.sumOf { it.totalBytes }
+                val knownDone = active.filter { it.totalBytes > 0L }.sumOf { it.downloadedBytes }
+                val pct = if (knownTotal > 0L) {
+                    ((knownDone * 100L) / knownTotal).toInt().coerceIn(0, 100)
+                } else {
+                    -1
+                }
 
                 val title = if (active.size == 1) {
-                    primary.fileName
+                    active.first().fileName
                 } else {
-                    "${active.size} active downloads"
+                    "${active.size} Active Parallel Downloads"
                 }
-                val content = String.format(
+                val text = String.format(
                     Locale.US,
-                    "%.1f Mbps | %s / %s | ETA %s",
-                    speedMbps,
-                    NetworkMath.formatByteSize(primary.downloadedBytes),
-                    if (primary.totalBytes > 0L) NetworkMath.formatByteSize(primary.totalBytes) else "Unknown",
-                    DownloadMath.formatEta(live?.etaSeconds)
+                    "%.1f Mbps (%.2f MB/s) - %s",
+                    mbps,
+                    mBps,
+                    if (pct >= 0) "$pct%" else NetworkMath.formatByteSize(active.sumOf { it.downloadedBytes })
                 )
 
-                val manager = getSystemService(NotificationManager::class.java)
-                manager.notify(
-                    NOTIFICATION_ID,
-                    buildNotification(title, content, progress, primary.totalBytes <= 0L)
-                )
+                manager.notify(NOTIFICATION_ID, buildNotification(title, text, pct))
             }
         }
+
+        return START_NOT_STICKY
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_NOT_STICKY
+    override fun onDestroy() {
+        serviceScope.cancel()
+        super.onDestroy()
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onDestroy() {
-        super.onDestroy()
-        serviceScope.cancel()
-    }
+    private fun buildNotification(title: String, text: String, progressPercent: Int): Notification {
+        val openIntent = Intent(this, MainActivity::class.java)
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            0,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
 
-    private fun createChannel() {
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "WiFiX Downloads",
-            NotificationManager.IMPORTANCE_LOW
-        ).apply {
-            description = "Active parallel download progress"
-        }
-        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-    }
-
-    private fun buildNotification(
-        title: String,
-        text: String,
-        progress: Int,
-        indeterminate: Boolean
-    ): Notification {
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_wifix_launcher)
             .setContentTitle(title)
             .setContentText(text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setProgress(100, progress, indeterminate)
-            .build()
+            .setContentIntent(pendingIntent)
+
+        if (progressPercent >= 0) {
+            builder.setProgress(100, progressPercent, false)
+        } else {
+            builder.setProgress(0, 0, true)
+        }
+        return builder.build()
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "WiFiX Active Downloads",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Live progress for active WiFiX parallel downloads"
+            }
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.createNotificationChannel(channel)
+        }
     }
 
     companion object {
         private const val CHANNEL_ID = "wifix_downloads_channel"
         private const val NOTIFICATION_ID = 3001
+
+        fun start(context: Context) {
+            val intent = Intent(context.applicationContext, DownloadForegroundService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.applicationContext.startForegroundService(intent)
+            } else {
+                context.applicationContext.startService(intent)
+            }
+        }
     }
 }

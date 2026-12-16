@@ -23,7 +23,6 @@ class SpeedAnalyticsTest {
     fun consistencyScore_penalizesWildSpeedFluctuations() {
         val steady = SpeedAnalytics.calculateConsistencyScore(listOf(50.0, 51.0, 49.5, 50.5, 50.0))
         val erratic = SpeedAnalytics.calculateConsistencyScore(listOf(10.0, 80.0, 5.0, 95.0, 12.0))
-
         assertTrue(steady > 90)
         assertTrue(erratic < 40)
     }
@@ -31,24 +30,20 @@ class SpeedAnalyticsTest {
     @Test
     fun ispVerification_neverFlagsViolationFromSingleLowTest() {
         val plan = IspPlanConfig(ispName = "FiberISP", subscribedDownloadMbps = 30.0, subscribedUploadMbps = 30.0)
-        val oneBadRun = listOf(makeRecord(downloadMbps = 10.0, isPeak = true))
-        val singleSummary = SpeedAnalytics.buildIspVerification(oneBadRun, plan)
-
+        val singleSummary = SpeedAnalytics.buildIspVerification(listOf(makeRecord(10.0, true)), plan)
         assertFalse(singleSummary.repeatedDropsDetected)
         assertEquals(20.0, singleSummary.downloadDeficitMbps, 0.01)
 
-        val threeBadRuns = listOf(
-            makeRecord(downloadMbps = 10.0, isPeak = true),
-            makeRecord(downloadMbps = 12.0, isPeak = false),
-            makeRecord(downloadMbps = 11.0, isPeak = true)
+        val repeatedSummary = SpeedAnalytics.buildIspVerification(
+            listOf(makeRecord(10.0, true), makeRecord(12.0, false), makeRecord(11.0, true)),
+            plan
         )
-        val repeatedSummary = SpeedAnalytics.buildIspVerification(threeBadRuns, plan)
         assertTrue(repeatedSummary.repeatedDropsDetected)
     }
 
     @Test
     fun csvExport_includesHeaderAndBothMbpsAndMBps() {
-        val csv = SpeedAnalytics.formatCsvExport(listOf(makeRecord(downloadMbps = 40.0, isPeak = false)))
+        val csv = SpeedAnalytics.formatCsvExport(listOf(makeRecord(40.0, false)))
         assertTrue(csv.contains("download_mbps,download_MBps"))
         assertTrue(csv.contains("40.00,5.00"))
     }

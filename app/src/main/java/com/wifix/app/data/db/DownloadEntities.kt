@@ -1,36 +1,32 @@
 package com.wifix.app.data.db
 
 import androidx.room.Entity
-import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
-enum class DownloadStatus(val label: String) {
-    QUEUED("Queued"),
-    SCHEDULED("Scheduled"),
-    PROBING("Inspecting"),
-    DOWNLOADING("Downloading"),
-    PAUSED("Paused"),
-    FINALIZING("Verifying"),
-    COMPLETED("Completed"),
-    FAILED("Failed")
+object DownloadStatus {
+    const val QUEUED = "QUEUED"
+    const val SCHEDULED = "SCHEDULED"
+    const val PROBING = "PROBING"
+    const val DOWNLOADING = "DOWNLOADING"
+    const val PAUSED = "PAUSED"
+    const val VERIFYING = "VERIFYING"
+    const val COMPLETED = "COMPLETED"
+    const val FAILED = "FAILED"
 }
 
-enum class DownloadCategory(val label: String) {
-    ALL("All"),
-    VIDEO("Video"),
-    AUDIO("Audio"),
-    DOCUMENTS("Docs"),
-    ARCHIVES("Archives"),
-    APPS("APKs"),
-    IMAGES("Images"),
-    OTHER("Other")
+object DownloadConnectionPolicy {
+    const val AUTO = "AUTO"
+    const val WIFI_ONLY = "WIFI_ONLY"
+    const val MOBILE_DATA = "MOBILE_DATA"
 }
 
-enum class DownloadNetworkPolicy(val label: String) {
-    AUTO("Auto"),
-    WIFI_ONLY("Wi-Fi Only"),
-    MOBILE_ALLOWED("Mobile OK")
+object SegmentStatus {
+    const val PENDING = "PENDING"
+    const val DOWNLOADING = "DOWNLOADING"
+    const val PAUSED = "PAUSED"
+    const val COMPLETED = "COMPLETED"
+    const val FAILED = "FAILED"
 }
 
 @Entity(tableName = "download_tasks")
@@ -38,38 +34,32 @@ data class DownloadTaskEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val url: String,
     val fileName: String,
-    val mimeType: String,
+    val saveDirectory: String,
+    val finalFilePath: String,
     val category: String,
     val status: String,
-    val totalBytes: Long,
-    val downloadedBytes: Long,
-    val supportsRange: Boolean,
-    val threadCount: Int,
-    val networkPolicy: String,
-    val etag: String?,
-    val lastModified: String?,
-    val partFilePath: String,
-    val destinationUri: String?,
-    val destinationDisplay: String,
-    val expectedSha256: String?,
-    val computedSha256: String?,
-    val integrityVerified: Boolean?,
-    val scheduledAtMs: Long?,
-    val errorMessage: String?,
-    val createdAtMs: Long,
-    val completedAtMs: Long?
+    val totalBytes: Long = -1L,
+    val downloadedBytes: Long = 0L,
+    val mobileBytesUsed: Long = 0L,
+    val speedBytesPerSec: Long = 0L,
+    val threadCount: Int = 4,
+    val supportsRanges: Boolean = false,
+    val eTag: String? = null,
+    val lastModified: String? = null,
+    val expectedSha256: String? = null,
+    val actualSha256: String? = null,
+    val integrityVerified: Boolean? = null,
+    val connectionPolicy: String = DownloadConnectionPolicy.AUTO,
+    val mobileDataApproved: Boolean = false,
+    val scheduledAtMs: Long? = null,
+    val errorMessage: String? = null,
+    val statusNote: String? = null,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis()
 )
 
 @Entity(
     tableName = "download_segments",
-    foreignKeys = [
-        ForeignKey(
-            entity = DownloadTaskEntity::class,
-            parentColumns = ["id"],
-            childColumns = ["taskId"],
-            onDelete = ForeignKey.CASCADE
-        )
-    ],
     indices = [Index(value = ["taskId"])]
 )
 data class DownloadSegmentEntity(
@@ -78,6 +68,6 @@ data class DownloadSegmentEntity(
     val segmentIndex: Int,
     val startByte: Long,
     val endByte: Long,
-    val currentOffset: Long,
-    val completed: Boolean
+    val downloadedBytes: Long = 0L,
+    val status: String = SegmentStatus.PENDING
 )

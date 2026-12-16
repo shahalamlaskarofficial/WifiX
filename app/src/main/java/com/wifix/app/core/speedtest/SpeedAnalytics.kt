@@ -18,9 +18,6 @@ object SpeedAnalytics {
         return hour in 18..22
     }
 
-    /**
-     * Grades bufferbloat from latency increase under load (ms) using standard Waveform thresholds.
-     */
     fun gradeBufferbloat(idlePingMs: Double, loadedDownloadMs: Double?, loadedUploadMs: Double?): String {
         val dlDelta = loadedDownloadMs?.let { (it - idlePingMs).coerceAtLeast(0.0) } ?: 0.0
         val ulDelta = loadedUploadMs?.let { (it - idlePingMs).coerceAtLeast(0.0) } ?: 0.0
@@ -36,9 +33,6 @@ object SpeedAnalytics {
         }
     }
 
-    /**
-     * Measures throughput stability (0..100) via inverse coefficient of variation across intervals.
-     */
     fun calculateConsistencyScore(intervalSamplesMbps: List<Double>): Int {
         val valid = intervalSamplesMbps.filter { it > 0.05 }
         if (valid.size < 3) return if (valid.isEmpty()) 0 else 80

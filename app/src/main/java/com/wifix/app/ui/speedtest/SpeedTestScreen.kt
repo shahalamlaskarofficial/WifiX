@@ -101,7 +101,6 @@ fun SpeedTestScreen(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Server Selector Strip
         GlassCard(modifier = Modifier.fillMaxWidth()) {
             Text(text = "Test Server", style = MaterialTheme.typography.titleMedium)
             Spacer(modifier = Modifier.height(8.dp))
@@ -146,19 +145,16 @@ fun SpeedTestScreen(
             }
         }
 
-        // Main Gauge & Live Curve Card
         GlassCard(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                               SpeedGaugeMeter(
+                SpeedGaugeMeter(
                     speedMbps = state.progress.currentSpeedMbps,
                     phaseLabel = state.progress.phase.label,
-                    progressFraction = state.progress.progressFraction,
-                    isRunning = state.isRunning
+                    progressFraction = state.progress.progressFraction
                 )
- 
                 Spacer(modifier = Modifier.height(10.dp))
                 if (state.isRunning) {
                     LinearProgressIndicator(
@@ -214,7 +210,6 @@ fun SpeedTestScreen(
             }
         }
 
-        // Complete Metrics Grid (DL / UL / Ping / Jitter / DNS / Loss / Bufferbloat / Consistency)
         GlassCard(modifier = Modifier.fillMaxWidth()) {
             Text(text = "Laboratory Telemetry", style = MaterialTheme.typography.titleMedium)
             Spacer(modifier = Modifier.height(10.dp))
@@ -264,7 +259,6 @@ fun SpeedTestScreen(
             }
         }
 
-        // ISP Speed Verification & Peak-Hour Analysis Card
         GlassCard(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -356,17 +350,13 @@ fun SpeedTestScreen(
             }
         }
 
-        // Persistent Test History Card
         GlassCard(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "History (${state.history.size})",
-                    style = MaterialTheme.typography.titleMedium
-                )
+                Text(text = "History (${state.history.size})", style = MaterialTheme.typography.titleMedium)
                 if (state.history.isNotEmpty()) {
                     IconButton(onClick = onClearHistory) {
                         Icon(
@@ -409,11 +399,7 @@ fun SpeedTestScreen(
 }
 
 @Composable
-private fun ServerChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
+private fun ServerChip(label: String, selected: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(50)
     Text(
         text = label,
@@ -435,12 +421,7 @@ private fun ServerChip(
 }
 
 @Composable
-private fun LabMetric(
-    label: String,
-    value: String,
-    sub: String,
-    modifier: Modifier = Modifier
-) {
+private fun LabMetric(label: String, value: String, sub: String, modifier: Modifier = Modifier) {
     Column(modifier = modifier.padding(end = 6.dp)) {
         Text(text = label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
         Spacer(modifier = Modifier.height(2.dp))

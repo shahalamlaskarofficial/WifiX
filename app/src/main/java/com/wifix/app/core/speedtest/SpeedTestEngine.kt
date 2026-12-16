@@ -27,10 +27,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
-/**
- * Genuine multi-stream HTTP/HTTPS speed test & bufferbloat engine.
- * Binds sockets and DNS lookups explicitly to the active Android Network handle.
- */
 class SpeedTestEngine {
 
     private val latencyProbe = TcpLatencyProbe()
@@ -52,7 +48,6 @@ class SpeedTestEngine {
         var state = SpeedTestProgress(phase = SpeedTestPhase.DNS, progressFraction = 0.05f)
         onProgress(state)
 
-        // 1. DNS Resolution Benchmark
         val dnsMs = measureDnsLookupMs(server.host, network)
         state = state.copy(
             phase = SpeedTestPhase.LATENCY,
@@ -61,7 +56,6 @@ class SpeedTestEngine {
         )
         onProgress(state)
 
-        // 2. Idle TCP Ping, Jitter & Probe Loss
         val idleLatency = latencyProbe.measure(
             host = server.host,
             port = 443,
@@ -93,7 +87,6 @@ class SpeedTestEngine {
         )
         onProgress(state)
 
-        // 3. Multi-Stream Download + Concurrent Loaded Latency (Bufferbloat)
         val dlResult = runDownloadStage(
             client = client,
             server = server,
@@ -127,7 +120,6 @@ class SpeedTestEngine {
             consistencyScore = consistency
         )
 
-        // 4. Multi-Stream Upload + Concurrent Loaded Latency (if server supports upload)
         var ulMbps: Double? = null
         var loadedUlPing: Double? = null
         var note: String? = null

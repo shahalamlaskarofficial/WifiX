@@ -1,149 +1,168 @@
 package com.wifix.app.core.download
 
-import com.wifix.app.data.db.DownloadCategory
-import com.wifix.app.data.db.DownloadSegmentEntity
 import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
 import java.util.Locale
 
-data class ProbeResult(
-    val finalUrl: String,
-    val fileName: String,
-    val mimeType: String,
-    val totalBytes: Long,
-    val supportsRange: Boolean,
-    val etag: String?,
-    val lastModified: String?
+data class ByteSegmentSpec(
+    val index: Int,
+    val startByte: Long,
+    val endByte: Long
 )
 
-data class LiveDownloadMetrics(
-    val speedBytesPerSec: Long = 0L,
-    val speedHistoryMbps: List<Double> = emptyList(),
-    val etaSeconds: Long? = null,
-    val activeThreads: Int = 0
-)
+object DownloadCategory {
+    const val ALL = "All"
+    const val VIDEO = "Video"
+    const val AUDIO = "Audio"
+    const val DOCUMENTS = "Documents"
+    const val ARCHIVES = "Archives"
+    const val APPS = "Apps"
+    const val OTHER = "Other"
+
+    val filterTabs = listOf(ALL, VIDEO, AUDIO, DOCUMENTS, ARCHIVES, APPS, OTHER)
+}
 
 object DownloadMath {
 
-    private const val MIN_SEGMENT_BYTES = 512L * 1024L // 512 KB minimum per segment
+    private const val MIN_SEGMENT_BYTES = 512L * 1024L // 512 KB minimum chunk per thread
 
     /**
-     * Splits a file into exact inclusive byte ranges [startByte..endByte].
-     * Dynamically lowers thread count for small files or Range-unsupported servers.
+     * Computes contiguous, non-overlapping byte ranges [startByte, endByte] inclusive.
+     * Falls back to a single segment when Range requests are unsupported, file size is unknown,
+     * or file size is too small to benefit from parallel streams.
      */
-    fun buildSegments(
-        taskId: Long,
+    fun planSegments(
         totalBytes: Long,
         requestedThreads: Int,
-        supportsRange: Boolean
-    ): List<DownloadSegmentEntity> {
-        if (!supportsRange || totalBytes <= 0L) {
-            return listOf(
-                DownloadSegmentEntity(
-                    taskId = taskId,
-                    segmentIndex = 0,
-                    startByte = 0L,
-                    endByte = (totalBytes - 1L).coerceAtLeast(-1L),
-                    currentOffset = 0L,
-                    completed = false
-                )
-            )
+        supportsRanges: Boolean
+    ): List<ByteSegmentSpec> {
+        if (!supportsRanges || totalBytes <= 0L) {
+            val end = if (totalBytes > 0L) totalBytes - 1L else -1L
+            return listOf(ByteSegmentSpec(index = 0, startByte = 0L, endByte = end))
         }
 
-        val maxUsefulThreads = (totalBytes / MIN_SEGMENT_BYTES).toInt().coerceAtLeast(1)
-        val actualThreads = requestedThreads.coerceIn(1, 8).coerceAtMost(maxUsefulThreads)
-        val baseSize = totalBytes / actualThreads
-        val segments = mutableListOf<DownloadSegmentEntity>()
-
-        for (index in 0 until actualThreads) {
-            val start = index * baseSize
-            val end = if (index == actualThreads - 1) totalBytes - 1L else ((index + 1) * baseSize) - 1L
-            segments.add(
-                DownloadSegmentEntity(
-                    taskId = taskId,
-                    segmentIndex = index,
-                    startByte = start,
-                    endByte = end,
-                    currentOffset = start,
-                    completed = false
-                )
-            )
+        val maxBySize = (totalBytes / MIN_SEGMENT_BYTES).toInt().coerceAtLeast(1)
+        val count = requestedThreads.coerceIn(1, 8).coerceAtMost(maxBySize)
+        if (count <= 1) {
+            return listOf(ByteSegmentSpec(index = 0, startByte = 0L, endByte = totalBytes - 1L))
         }
-        return segments
+
+        val baseSize = totalBytes / count
+        val remainder = totalBytes % count
+        val result = ArrayList<ByteSegmentSpec>(count)
+        var cursor = 0L
+        for (i in 0 until count) {
+            val extra = if (i < remainder) 1L else 0L
+            val length = baseSize + extra
+            val end = cursor + length - 1L
+            result.add(ByteSegmentSpec(index = i, startByte = cursor, endByte = end))
+            cursor = end + 1L
+        }
+        return result
     }
 
-    /**
-     * Validates that the remote file has not changed since pause.
-     */
-    fun isResumeMetadataValid(
-        storedEtag: String?,
-        storedLastModified: String?,
-        storedTotalBytes: Long,
-        probe: ProbeResult
-    ): Boolean {
-        if (storedTotalBytes > 0L && probe.totalBytes > 0L && storedTotalBytes != probe.totalBytes) {
-            return false
-        }
-        if (!storedEtag.isNullOrBlank() && !probe.etag.isNullOrBlank()) {
-            return storedEtag == probe.etag
-        }
-        if (!storedLastModified.isNullOrBlank() && !probe.lastModified.isNullOrBlank()) {
-            return storedLastModified == probe.lastModified
-        }
-        return true
-    }
-
-    fun classifyCategory(fileName: String, mimeType: String): DownloadCategory {
+    fun categorizeFile(fileName: String, mimeType: String? = null): String {
         val ext = fileName.substringAfterLast('.', "").lowercase(Locale.US)
-        val mime = mimeType.lowercase(Locale.US)
+        val mime = mimeType?.lowercase(Locale.US).orEmpty()
+
         return when {
-            mime.startsWith("video/") || ext in setOf("mp4", "mkv", "webm", "mov", "avi", "m4v") ->
+            ext in setOf("mp4", "mkv", "webm", "avi", "mov", "flv", "m4v", "3gp") || mime.startsWith("video/") ->
                 DownloadCategory.VIDEO
-            mime.startsWith("audio/") || ext in setOf("mp3", "flac", "wav", "aac", "ogg", "m4a") ->
+            ext in setOf("mp3", "aac", "flac", "wav", "ogg", "m4a", "opus") || mime.startsWith("audio/") ->
                 DownloadCategory.AUDIO
-            mime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "gif", "heic") ->
-                DownloadCategory.IMAGES
-            ext in setOf("apk", "apks", "xapk") || mime == "application/vnd.android.package-archive" ->
-                DownloadCategory.APPS
-            ext in setOf("zip", "rar", "7z", "tar", "gz", "xz", "iso", "bin") ->
-                DownloadCategory.ARCHIVES
-            ext in setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv", "epub") ||
-                mime.startsWith("text/") ->
+            ext in setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "csv", "epub") ||
+                mime.contains("pdf") || mime.startsWith("text/") ->
                 DownloadCategory.DOCUMENTS
+            ext in setOf("zip", "rar", "7z", "tar", "gz", "xz", "bz2", "iso", "img") ->
+                DownloadCategory.ARCHIVES
+            ext in setOf("apk", "apks", "xapk", "aab", "exe", "msi", "dmg", "deb", "bin") ->
+                DownloadCategory.APPS
             else -> DownloadCategory.OTHER
         }
     }
 
-    fun extractFileName(url: String, contentDisposition: String?): String {
-        if (!contentDisposition.isNullOrBlank()) {
-            val regex = Regex("filename\\*?=(?:UTF-8''|\"?)([^\";\\r\\n]+)\"?", RegexOption.IGNORE_CASE)
-            val match = regex.find(contentDisposition)?.groupValues?.getOrNull(1)?.trim()
-            if (!match.isNullOrBlank()) {
-                return sanitizeFileName(match)
-            }
-        }
-        val pathPart = url.substringBefore('?').substringAfterLast('/')
-        return if (pathPart.isNotBlank() && pathPart.contains('.')) {
-            sanitizeFileName(pathPart)
-        } else {
-            "wifix_file_${System.currentTimeMillis()}.bin"
-        }
+    fun sanitizeFileName(rawName: String?, fallbackUrl: String): String {
+        val candidate = rawName
+            ?.trim()
+            ?.removeSurrounding("\"")
+            ?.substringAfterLast('/')
+            ?.substringAfterLast('\\')
+            .takeIf { !it.isNullOrBlank() }
+            ?: fallbackUrl
+                .substringBefore('?')
+                .substringBefore('#')
+                .substringAfterLast('/')
+                .takeIf { it.isNotBlank() && it.contains('.') }
+            ?: "wifix_download_${System.currentTimeMillis()}.bin"
+
+        val cleaned = candidate.replace(Regex("[^a-zA-Z0-9._() -]"), "_").trim()
+        return cleaned.ifBlank { "wifix_download_${System.currentTimeMillis()}.bin" }.take(120)
     }
 
-    fun sanitizeFileName(raw: String): String {
-        return raw.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(120).ifBlank { "download.bin" }
+    fun extractFileNameFromContentDisposition(header: String?): String? {
+        if (header.isNullOrBlank()) return null
+        val utf8Match = Regex("filename\\*=UTF-8''([^;\r\n]+)", RegexOption.IGNORE_CASE).find(header)
+        if (utf8Match != null) {
+            return runCatching {
+                java.net.URLDecoder.decode(utf8Match.groupValues[1].trim(), "UTF-8")
+            }.getOrNull()
+        }
+        val plainMatch = Regex("filename=\"?([^\";\r\n]+)\"?", RegexOption.IGNORE_CASE).find(header)
+        return plainMatch?.groupValues?.getOrNull(1)?.trim()
     }
 
-    fun formatEta(etaSeconds: Long?): String {
-        if (etaSeconds == null || etaSeconds < 0L) return "--"
-        if (etaSeconds < 60L) return "${etaSeconds}s"
-        val mins = etaSeconds / 60L
-        val secs = etaSeconds % 60L
-        if (mins < 60L) return "${mins}m ${secs}s"
-        val hrs = mins / 60L
-        val remMins = mins % 60L
-        return "${hrs}h ${remMins}m"
+    /**
+     * Checks whether a cached download can be safely resumed against the server's latest validators.
+     */
+    fun canSafelyResume(
+        storedETag: String?,
+        storedLastModified: String?,
+        serverETag: String?,
+        serverLastModified: String?,
+        supportsRanges: Boolean
+    ): Boolean {
+        if (!supportsRanges) return false
+        if (!storedETag.isNullOrBlank() && !serverETag.isNullOrBlank()) {
+            return storedETag == serverETag
+        }
+        if (!storedLastModified.isNullOrBlank() && !serverLastModified.isNullOrBlank()) {
+            return storedLastModified == serverLastModified
+        }
+        // If server never provided validators, only resume when Range is still supported
+        return storedETag.isNullOrBlank() && storedLastModified.isNullOrBlank()
+    }
+
+    fun requiresMobileDataConsent(
+        isMeteredConnection: Boolean,
+        totalBytes: Long,
+        thresholdMb: Int,
+        alreadyApproved: Boolean
+    ): Boolean {
+        if (!isMeteredConnection || alreadyApproved) return false
+        val thresholdBytes = thresholdMb.coerceAtLeast(1).toLong() * 1_048_576L
+        // Unknown size on mobile data also prompts if threshold is low
+        return totalBytes < 0L || totalBytes >= thresholdBytes
+    }
+
+    fun estimateEtaSeconds(totalBytes: Long, downloadedBytes: Long, speedBytesPerSec: Long): Long? {
+        if (totalBytes <= 0L || speedBytesPerSec <= 0L) return null
+        val remaining = (totalBytes - downloadedBytes).coerceAtLeast(0L)
+        if (remaining == 0L) return 0L
+        return remaining / speedBytesPerSec
+    }
+
+    fun formatEta(seconds: Long?): String {
+        if (seconds == null) return "--"
+        if (seconds <= 0L) return "0s"
+        val hours = seconds / 3600
+        val mins = (seconds % 3600) / 60
+        val secs = seconds % 60
+        return when {
+            hours > 0 -> String.format(Locale.US, "%dh %02dm", hours, mins)
+            mins > 0 -> String.format(Locale.US, "%dm %02ds", mins, secs)
+            else -> String.format(Locale.US, "%ds", secs)
+        }
     }
 
     fun computeSha256(file: File): String {
@@ -156,17 +175,12 @@ object DownloadMath {
                 digest.update(buffer, 0, read)
             }
         }
-        return bytesToHex(digest.digest())
+        return digest.digest().joinToString("") { b -> "%02x".format(b) }
     }
 
-    fun sha256Hex(data: ByteArray): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(data)
-        return bytesToHex(digest)
-    }
-
-    private fun bytesToHex(bytes: ByteArray): String {
-        val sb = StringBuilder(bytes.size * 2)
-        bytes.forEach { b -> sb.append(String.format(Locale.US, "%02x", b)) }
-        return sb.toString()
+    fun verifySha256(actualHex: String, expectedHex: String?): Boolean? {
+        val cleanExpected = expectedHex?.trim()?.lowercase(Locale.US).orEmpty()
+        if (cleanExpected.isEmpty()) return null
+        return actualHex.lowercase(Locale.US) == cleanExpected
     }
 }

@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -110,7 +109,6 @@ fun WiFiXApp(
     val downloadsState by downloadsViewModel.uiState.collectAsStateWithLifecycle()
 
     fun navigateTo(route: String) {
-        if (currentRoute == route) return
         navController.navigate(route) {
             popUpTo(WiFiXDestination.DASHBOARD.route) { saveState = true }
             launchSingleTop = true
@@ -164,7 +162,6 @@ fun WiFiXApp(
             Box(modifier = Modifier.fillMaxSize()) {
                 Scaffold(
                     containerColor = Color.Transparent,
-                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
                     topBar = {
                         TopAppBar(
                             title = {
@@ -201,4 +198,147 @@ fun WiFiXApp(
                             )
                         }
 
-                        composable(WiFiX
+                        composable(WiFiXDestination.SPEED_TEST.route) {
+                            SpeedTestScreen(
+                                state = speedTestState,
+                                networkSnapshot = dashboardState.snapshot,
+                                onSelectServer = { speedTestViewModel.selectBuiltInServer(it) },
+                                onSelectCustomServer = { speedTestViewModel.enableCustomServer() },
+                                onUpdateCustomUrl = { speedTestViewModel.updateCustomUrl(it) },
+                                onStartTest = { speedTestViewModel.startTest(dashboardState.snapshot) },
+                                onStopTest = { speedTestViewModel.stopTest() },
+                                onSaveIspPlan = { name, dl, ul -> speedTestViewModel.saveIspPlan(name, dl, ul) },
+                                onClearHistory = { speedTestViewModel.clearHistory() },
+                                onBuildReportText = { speedTestViewModel.buildComplaintReportText() },
+                                onBuildCsvText = { speedTestViewModel.buildCsvText() }
+                            )
+                        }
+
+                        composable(WiFiXDestination.DOWNLOADS.route) {
+                            DownloadsScreen(
+                                state = downloadsState,
+                                downloadFolderPath = downloadsViewModel.currentDownloadFolderPath(),
+                                onSelectCategory = { downloadsViewModel.selectCategory(it) },
+                                onRequestDownload = { url, name, threads, policy, sha, delay ->
+                                    downloadsViewModel.requestNewDownload(url, name, threads, policy, sha, delay)
+                                },
+                                onPause = { downloadsViewModel.pauseDownload(it) },
+                                onResume = { downloadsViewModel.resumeDownload(it) },
+                                onDelete = { downloadsViewModel.deleteDownload(it) },
+                                onUpdateSettings = { downloadsViewModel.updateSettings(it) },
+                                onApproveMobileConsent = { downloadsViewModel.confirmMobileDataConsent() },
+                                onSwitchPendingToWifiOnly = { downloadsViewModel.switchPendingToWifiOnly() },
+                                onDismissMobileConsent = { downloadsViewModel.dismissMobileConsent() }
+                            )
+                        }
+
+                        composable(WiFiXDestination.SETTINGS.route) {
+                            SettingsScreen(
+                                state = dashboardState,
+                                onRequestPermissions = onRequestPermissions
+                            )
+                        }
+
+                        WiFiXDestination.entries
+                            .filter {
+                                it != WiFiXDestination.DASHBOARD &&
+                                    it != WiFiXDestination.SPEED_TEST &&
+                                    it != WiFiXDestination.DOWNLOADS &&
+                                    it != WiFiXDestination.SETTINGS
+                            }
+                            .forEach { dest ->
+                                composable(dest.route) {
+                                    UpcomingPhaseScreen(destination = dest)
+                                }
+                            }
+                    }
+                }
+
+                FloatingGlassNavBar(
+                    items = FloatingDockItems,
+                    selectedRoute = currentRoute,
+                    onSelect = { navigateTo(it) },
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsScreen(
+    state: DashboardUiState,
+    onRequestPermissions: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            Text(text = "Permission Diagnostics", style = MaterialTheme.typography.titleMedium)
+            Spacer(modifier = Modifier.height(10.dp))
+            PermissionLine("Fine Location (Wi-Fi SSID / Band)", state.permissions.locationGranted)
+            PermissionLine("Phone State (4G / 5G Detection)", state.permissions.phoneStateGranted)
+            PermissionLine("Notifications (Download Service)", state.permissions.notificationsGranted)
+            if (!state.permissions.allCoreGranted) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Button(onClick = onRequestPermissions) {
+                    Text("Request Missing Permissions")
+                }
+            }
+        }
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            Text(text = "Build & Architecture", style = MaterialTheme.typography.titleMedium)
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Phase 3 Active: Multi-threaded HTTP Range Download Engine, ETag/Last-Modified Resume, SHA-256 Verification, WorkManager Scheduler, Mobile Data Consent Guard, and Foreground Download Service.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
+    }
+}
+
+@Composable
+private fun PermissionLine(label: String, granted: Boolean) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        StatusPill(
+            label = if (granted) "Granted" else "Missing",
+            dotColor = if (granted) WiFiXColors.StatusGood else WiFiXColors.StatusWarn
+        )
+    }
+}
+
+@Composable
+private fun UpcomingPhaseScreen(destination: WiFiXDestination) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.Center
+    ) {
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            StatusPill(label = destination.phaseNote, dotColor = WiFiXColors.AccentViolet)
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(text = destination.label, style = MaterialTheme.typography.headlineSmall)
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "This module is intentionally unstubbed until its designated phase so no simulated controls or fake network actions exist.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
+    }
+}

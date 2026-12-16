@@ -1,15 +1,10 @@
 package com.wifix.app.ui.downloads
 
-import android.content.Intent
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -29,6 +25,7 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -40,6 +37,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -53,20 +51,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.wifix.app.core.download.DownloadCategory
 import com.wifix.app.core.download.DownloadMath
-import com.wifix.app.core.download.LiveDownloadMetrics
 import com.wifix.app.core.network.NetworkMath
-import com.wifix.app.core.network.NetworkSnapshot
-import com.wifix.app.data.db.DownloadCategory
-import com.wifix.app.data.db.DownloadNetworkPolicy
-import com.wifix.app.data.db.DownloadSegmentEntity
+import com.wifix.app.data.db.DownloadConnectionPolicy
 import com.wifix.app.data.db.DownloadStatus
 import com.wifix.app.data.db.DownloadTaskEntity
+import com.wifix.app.data.prefs.DownloadSettings
 import com.wifix.app.ui.components.GlassCard
 import com.wifix.app.ui.components.LiveSparklineGraph
 import com.wifix.app.ui.components.StatusPill
@@ -76,47 +72,28 @@ import java.util.Locale
 @Composable
 fun DownloadsScreen(
     state: DownloadsUiState,
-    networkSnapshot: NetworkSnapshot,
-    onSelectCategory: (DownloadCategory) -> Unit,
-    onSetMaxConcurrent: (Int) -> Unit,
-    onSetCustomFolder: (String?, String) -> Unit,
-    onAddDownload: (String, Int, DownloadNetworkPolicy, String?, Long) -> Unit,
-    onConfirmMobileDownload: () -> Unit,
-    onDismissMobileDownload: () -> Unit,
+    downloadFolderPath: String,
+    onSelectCategory: (String) -> Unit,
+    onRequestDownload: (
+        url: String,
+        fileName: String?,
+        threads: Int,
+        policy: String,
+        expectedSha256: String?,
+        delayMinutes: Long
+    ) -> Unit,
     onPause: (Long) -> Unit,
-    onResumeOrRetry: (Long) -> Unit,
+    onResume: (Long) -> Unit,
     onDelete: (Long) -> Unit,
+    onUpdateSettings: (DownloadSettings) -> Unit,
+    onApproveMobileConsent: () -> Unit,
+    onSwitchPendingToWifiOnly: () -> Unit,
+    onDismissMobileConsent: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val scrollState = rememberScrollState()
     var showAddDialog by remember { mutableStateOf(false) }
-
-    val folderPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                )
-            }
-            val label = uri.lastPathSegment?.substringAfterLast(':') ?: "Custom Folder"
-            onSetCustomFolder(uri.toString(), label)
-        }
-    }
-
-    val filteredTasks = remember(state.tasks, state.selectedCategory) {
-        if (state.selectedCategory == DownloadCategory.ALL) {
-            state.tasks
-        } else {
-            state.tasks.filter { it.category == state.selectedCategory.name }
-        }
-    }
-
-    val activeTask = state.tasks.firstOrNull { it.status == DownloadStatus.DOWNLOADING.name }
-    val activeMetrics = activeTask?.let { state.liveMetrics[it.id] }
+    var showSettingsDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -125,7 +102,7 @@ fun DownloadsScreen(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Control & Storage Bar
+        // Engine Overview & Live Speed Graph
         GlassCard(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -135,158 +112,167 @@ fun DownloadsScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(text = "Parallel Download Engine", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        text = "Save to: ${state.customFolderLabel}",
+                        text = "${state.activeCount} active | ${state.queuedCount} queued | ${state.settings.defaultThreads} threads",
                         style = MaterialTheme.typography.labelMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                IconButton(onClick = { folderPicker.launch(null) }) {
+                IconButton(onClick = { showSettingsDialog = true }) {
                     Icon(
-                        imageVector = Icons.Rounded.FolderOpen,
-                        contentDescription = "Choose Download Location",
-                        tint = WiFiXColors.AccentBlueSoft
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = "Download Settings",
+                        tint = WiFiXColors.TextSecondary
                     )
                 }
             }
+
             Spacer(modifier = Modifier.height(10.dp))
+
+            val aggMbps = NetworkMath.bytesPerSecToMbps(state.activeSpeedBytesPerSec)
+            val aggMBps = NetworkMath.bytesPerSecToMBps(state.activeSpeedBytesPerSec)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom
+            ) {
+                Column {
+                    Text(
+                        text = String.format(Locale.US, "%.2f Mbps", aggMbps),
+                        color = WiFiXColors.TextPrimary,
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = String.format(Locale.US, "%.2f MB/s aggregate", aggMBps),
+                        color = WiFiXColors.TextMuted,
+                        fontSize = 12.sp
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    StatusPill(
+                        label = if (state.settings.wifiOnlyGlobal) "Wi-Fi Only" else "Auto / Metered Guard",
+                        dotColor = if (state.settings.wifiOnlyGlobal) WiFiXColors.StatusGood else WiFiXColors.AccentBlue
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Mobile used: ${NetworkMath.formatByteSize(state.settings.totalMobileBytesTracked)}",
+                        color = WiFiXColors.TextMuted,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            LiveSparklineGraph(
+                downloadHistoryMbps = state.speedHistoryMbps,
+                uploadHistoryMbps = emptyList()
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Button(
                     onClick = { showAddDialog = true },
+                    enabled = !state.isProbingNewDownload,
                     colors = ButtonDefaults.buttonColors(containerColor = WiFiXColors.AccentBlue),
                     modifier = Modifier.weight(1f)
                 ) {
-                    if (state.isProbingUrl) {
+                    if (state.isProbingNewDownload) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(16.dp),
                             strokeWidth = 2.dp,
                             color = Color.White
                         )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Probing URL...")
                     } else {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("New Download")
                     }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("New Download")
                 }
-
                 OutlinedButton(
                     onClick = {
-                        val next = if (state.maxConcurrent >= 4) 1 else state.maxConcurrent + 1
-                        onSetMaxConcurrent(next)
-                    }
+                        onRequestDownload(
+                            "https://speed.cloudflare.com/__down?bytes=50000000",
+                            "cloudflare_50MB_test.bin",
+                            state.settings.defaultThreads,
+                            DownloadConnectionPolicy.AUTO,
+                            null,
+                            0L
+                        )
+                    },
+                    enabled = !state.isProbingNewDownload
                 ) {
-                    Text("Queue: ${state.maxConcurrent}x", maxLines = 1)
+                    Text("50 MB Test")
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "Mobile Data Used: ${NetworkMath.formatByteSize(state.mobileBytesSession)}",
-                    style = MaterialTheme.typography.labelMedium
-                )
-                Text(
-                    text = "Active Link: ${networkSnapshot.activeTransport.displayLabel}",
-                    style = MaterialTheme.typography.labelMedium
-                )
-            }
-
-            state.feedbackMessage?.let { msg ->
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(text = msg, color = WiFiXColors.AccentBlueSoft, fontSize = 12.sp)
+            state.formMessage?.let { msg ->
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(text = msg, color = WiFiXColors.StatusError, fontSize = 12.sp)
             }
         }
 
-        // Live Speed Graph when an active download is running
-        if (activeTask != null && activeMetrics != null && activeMetrics.speedHistoryMbps.size >= 2) {
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+        // Storage Path Info
+        GlassCard(modifier = Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.FolderOpen,
+                    contentDescription = null,
+                    tint = WiFiXColors.AccentBlueSoft,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = "Download Location", style = MaterialTheme.typography.labelMedium)
                     Text(
-                        text = "Live Transfer Graph",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        text = String.format(
-                            Locale.US,
-                            "%.1f Mbps | %.2f MB/s",
-                            NetworkMath.bytesPerSecToMbps(activeMetrics.speedBytesPerSec),
-                            NetworkMath.bytesPerSecToMBps(activeMetrics.speedBytesPerSec)
-                        ),
-                        color = WiFiXColors.AccentBlueSoft,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
+                        text = downloadFolderPath,
+                        color = WiFiXColors.TextSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                Spacer(modifier = Modifier.height(10.dp))
-                LiveSparklineGraph(
-                    downloadHistoryMbps = activeMetrics.speedHistoryMbps,
-                    uploadHistoryMbps = emptyList()
-                )
             }
         }
 
-        // Category Filter Chips
+        // Category Filter Row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            DownloadCategory.entries.forEach { category ->
+            DownloadCategory.filterTabs.forEach { category ->
                 val selected = state.selectedCategory == category
-                val shape = RoundedCornerShape(50)
-                Text(
-                    text = category.label,
-                    color = if (selected) Color.White else WiFiXColors.TextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    modifier = Modifier
-                        .clip(shape)
-                        .background(
-                            if (selected) WiFiXColors.AccentBlue.copy(alpha = 0.30f)
-                            else Color.White.copy(alpha = 0.06f)
-                        )
-                        .border(
-                            1.dp,
-                            if (selected) WiFiXColors.AccentBlue else Color.White.copy(alpha = 0.14f),
-                            shape
-                        )
-                        .clickable { onSelectCategory(category) }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                CategoryChip(
+                    label = category,
+                    selected = selected,
+                    onClick = { onSelectCategory(category) }
                 )
             }
         }
 
-        // Task List
-        if (filteredTasks.isEmpty()) {
+        // Download List
+        if (state.filteredTasks.isEmpty()) {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
-                Text(text = "No Downloads in This Category", style = MaterialTheme.typography.titleMedium)
-                Spacer(modifier = Modifier.height(6.dp))
+                Text(text = "No Downloads", style = MaterialTheme.typography.titleMedium)
+                Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Tap New Download to start a multi-threaded HTTP Range transfer with pause/resume, ETag resume verification, and SHA-256 integrity checking.",
+                    text = "Tap New Download to start a multi-threaded HTTP Range download, or tap 50 MB Test to benchmark the segmented engine right now.",
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
         } else {
-            filteredTasks.forEach { task ->
+            state.filteredTasks.forEach { task ->
                 DownloadTaskCard(
                     task = task,
-                    segments = state.segmentsByTask[task.id].orEmpty(),
-                    metrics = state.liveMetrics[task.id],
                     onPause = { onPause(task.id) },
-                    onResumeOrRetry = { onResumeOrRetry(task.id) },
+                    onResume = { onResume(task.id) },
                     onDelete = { onDelete(task.id) }
                 )
             }
@@ -297,32 +283,56 @@ fun DownloadsScreen(
 
     if (showAddDialog) {
         AddDownloadDialog(
+            defaultThreads = state.settings.defaultThreads,
+            globalWifiOnly = state.settings.wifiOnlyGlobal,
             onDismiss = { showAddDialog = false },
-            onStart = { url, threads, policy, sha, delayMin ->
+            onStart = { url, name, threads, policy, sha256, delayMin ->
                 showAddDialog = false
-                onAddDownload(url, threads, policy, sha, delayMin)
+                onRequestDownload(url, name, threads, policy, sha256, delayMin)
             }
         )
     }
 
-    state.pendingMobileConfirmation?.let { pending ->
-        val sizeText = pending.probe?.totalBytes?.takeIf { it > 0L }
-            ?.let { NetworkMath.formatByteSize(it) } ?: "Unknown size"
+    if (showSettingsDialog) {
+        DownloadSettingsDialog(
+            current = state.settings,
+            onDismiss = { showSettingsDialog = false },
+            onSave = { updated ->
+                onUpdateSettings(updated)
+                showSettingsDialog = false
+            }
+        )
+    }
+
+    state.pendingMobileConsent?.let { pending ->
         AlertDialog(
-            onDismissRequest = onDismissMobileDownload,
+            onDismissRequest = onDismissMobileConsent,
             containerColor = WiFiXColors.SurfaceDeep,
-            title = { Text("Mobile Data Confirmation") },
+            title = { Text("Mobile Data Warning") },
             text = {
+                val sizeLabel = if (pending.estimatedBytes > 0L) {
+                    NetworkMath.formatByteSize(pending.estimatedBytes)
+                } else {
+                    "Unknown size"
+                }
                 Text(
-                    text = "You are currently on metered Mobile Data. Download ${pending.probe?.fileName ?: "this file"} ($sizeText) using cellular data?",
-                    style = MaterialTheme.typography.bodyMedium
+                    text = "You are currently on a metered/mobile data connection. File size: $sizeLabel. Continue using mobile data or queue this download for Wi-Fi Only?"
                 )
             },
             confirmButton = {
-                TextButton(onClick = onConfirmMobileDownload) { Text("Allow Mobile Data") }
+                TextButton(onClick = onApproveMobileConsent) {
+                    Text("Use Mobile Data")
+                }
             },
             dismissButton = {
-                TextButton(onClick = onDismissMobileDownload) { Text("Cancel") }
+                Row {
+                    TextButton(onClick = onSwitchPendingToWifiOnly) {
+                        Text("Wi-Fi Only")
+                    }
+                    TextButton(onClick = onDismissMobileConsent) {
+                        Text("Cancel")
+                    }
+                }
             }
         )
     }
@@ -331,30 +341,31 @@ fun DownloadsScreen(
 @Composable
 private fun DownloadTaskCard(
     task: DownloadTaskEntity,
-    segments: List<DownloadSegmentEntity>,
-    metrics: LiveDownloadMetrics?,
     onPause: () -> Unit,
-    onResumeOrRetry: () -> Unit,
+    onResume: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val status = runCatching { DownloadStatus.valueOf(task.status) }.getOrDefault(DownloadStatus.QUEUED)
-    val policy = runCatching { DownloadNetworkPolicy.valueOf(task.networkPolicy) }
-        .getOrDefault(DownloadNetworkPolicy.AUTO)
-
-    val statusColor = when (status) {
-        DownloadStatus.COMPLETED -> WiFiXColors.StatusGood
-        DownloadStatus.DOWNLOADING, DownloadStatus.PROBING, DownloadStatus.FINALIZING -> WiFiXColors.AccentBlue
-        DownloadStatus.PAUSED, DownloadStatus.QUEUED, DownloadStatus.SCHEDULED -> WiFiXColors.StatusWarn
-        DownloadStatus.FAILED -> WiFiXColors.StatusError
-    }
-
-    val progressFraction = if (task.totalBytes > 0L) {
+    val progress = if (task.totalBytes > 0L) {
         (task.downloadedBytes.toFloat() / task.totalBytes.toFloat()).coerceIn(0f, 1f)
-    } else if (status == DownloadStatus.COMPLETED) {
+    } else if (task.status == DownloadStatus.COMPLETED) {
         1f
     } else {
         0f
     }
+
+    val statusColor = when (task.status) {
+        DownloadStatus.DOWNLOADING, DownloadStatus.PROBING, DownloadStatus.VERIFYING -> WiFiXColors.AccentBlue
+        DownloadStatus.COMPLETED -> WiFiXColors.StatusGood
+        DownloadStatus.FAILED -> WiFiXColors.StatusError
+        DownloadStatus.PAUSED, DownloadStatus.QUEUED, DownloadStatus.SCHEDULED -> WiFiXColors.StatusWarn
+        else -> WiFiXColors.TextMuted
+    }
+
+    val etaSeconds = DownloadMath.estimateEtaSeconds(
+        totalBytes = task.totalBytes,
+        downloadedBytes = task.downloadedBytes,
+        speedBytesPerSec = task.speedBytesPerSec
+    )
 
     GlassCard(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -365,173 +376,149 @@ private fun DownloadTaskCard(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = task.fileName,
-                    style = MaterialTheme.typography.titleMedium,
+                    color = WiFiXColors.TextPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                Spacer(modifier = Modifier.height(2.dp))
+                val modeTag = if (task.supportsRanges) "${task.threadCount}x Range" else "Single Stream"
                 Text(
-                    text = buildString {
-                        append(if (task.supportsRange) "${task.threadCount}x Range" else "Single-Stream (No Range)")
-                        append(" | ")
-                        append(policy.label)
-                    },
-                    style = MaterialTheme.typography.labelMedium,
+                    text = "${task.category} | $modeTag | ${task.connectionPolicy.replace('_', ' ')}",
+                    color = WiFiXColors.TextMuted,
+                    fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
             Spacer(modifier = Modifier.width(8.dp))
-            StatusPill(label = status.label, dotColor = statusColor)
+            StatusPill(label = task.status, dotColor = statusColor)
         }
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Per-segment segmented progress bar when multiple segments exist
-        if (segments.size > 1 && task.totalBytes > 0L) {
-            Row(
+        if (task.status == DownloadStatus.PROBING || task.status == DownloadStatus.VERIFYING) {
+            LinearProgressIndicator(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(7.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                segments.forEach { seg ->
-                    val segTotal = (seg.endByte - seg.startByte + 1L).coerceAtLeast(1L)
-                    val segDone = (seg.currentOffset - seg.startByte).coerceIn(0L, segTotal)
-                    val segFrac = if (seg.completed) 1f else (segDone.toFloat() / segTotal.toFloat())
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color.White.copy(alpha = 0.10f))
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(segFrac)
-                                .fillMaxSize()
-                                .background(if (seg.completed) WiFiXColors.StatusGood else WiFiXColors.AccentBlue)
-                        )
-                    }
-                }
-            }
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(50)),
+                color = WiFiXColors.AccentViolet,
+                trackColor = Color.White.copy(alpha = 0.1f)
+            )
         } else {
             LinearProgressIndicator(
-                progress = { progressFraction },
+                progress = { progress },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(6.dp)
                     .clip(RoundedCornerShape(50)),
                 color = statusColor,
-                trackColor = Color.White.copy(alpha = 0.10f)
+                trackColor = Color.White.copy(alpha = 0.1f)
             )
         }
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Transfer stats row
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val sizeLabel = if (task.totalBytes > 0L) {
-                "${NetworkMath.formatByteSize(task.downloadedBytes)} / ${NetworkMath.formatByteSize(task.totalBytes)}"
+            val sizeText = if (task.totalBytes > 0L) {
+                "${NetworkMath.formatByteSize(task.downloadedBytes)} / ${NetworkMath.formatByteSize(task.totalBytes)} (${(progress * 100).toInt()}%)"
             } else {
                 NetworkMath.formatByteSize(task.downloadedBytes)
             }
-            Text(text = sizeLabel, color = WiFiXColors.TextSecondary, fontSize = 12.sp)
-
-            if (status == DownloadStatus.DOWNLOADING && metrics != null) {
+            Text(
+                text = sizeText,
+                color = WiFiXColors.TextSecondary,
+                fontSize = 12.sp,
+                maxLines = 1
+            )
+            if (task.status == DownloadStatus.DOWNLOADING) {
+                val mbps = NetworkMath.bytesPerSecToMbps(task.speedBytesPerSec)
+                val mBps = NetworkMath.bytesPerSecToMBps(task.speedBytesPerSec)
                 Text(
                     text = String.format(
                         Locale.US,
-                        "%.1f Mbps | ETA %s",
-                        NetworkMath.bytesPerSecToMbps(metrics.speedBytesPerSec),
-                        DownloadMath.formatEta(metrics.etaSeconds)
+                        "%.1f Mbps (%.2f MB/s) | ETA %s",
+                        mbps,
+                        mBps,
+                        DownloadMath.formatEta(etaSeconds)
                     ),
                     color = WiFiXColors.AccentBlueSoft,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            } else if (status == DownloadStatus.COMPLETED) {
-                Text(
-                    text = task.destinationDisplay,
-                    color = WiFiXColors.TextMuted,
                     fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1
                 )
             }
         }
 
-        // SHA-256 verification status for completed files
-        if (task.computedSha256 != null) {
+        task.actualSha256?.let { sha ->
             Spacer(modifier = Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = Icons.Rounded.Verified,
                     contentDescription = null,
-                    tint = when (task.integrityVerified) {
-                        true -> WiFiXColors.StatusGood
-                        false -> WiFiXColors.StatusError
-                        null -> WiFiXColors.AccentBlueSoft
-                    },
+                    tint = if (task.integrityVerified == false) WiFiXColors.StatusError else WiFiXColors.StatusGood,
                     modifier = Modifier.size(14.dp)
                 )
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                    text = "SHA-256: ${task.computedSha256.take(18)}...${
-                        when (task.integrityVerified) {
-                            true -> " (Matched)"
-                            false -> " (MISMATCH)"
-                            null -> ""
-                        }
-                    }",
+                    text = "SHA-256: ${sha.take(18)}...",
                     color = WiFiXColors.TextMuted,
                     fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    maxLines = 1
                 )
             }
         }
 
+        task.statusNote?.let { note ->
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(text = note, color = WiFiXColors.TextSecondary, fontSize = 11.sp)
+        }
+
         task.errorMessage?.let { err ->
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(text = err, color = WiFiXColors.StatusWarn, fontSize = 11.sp)
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(text = "Error: $err", color = WiFiXColors.StatusError, fontSize = 11.sp)
         }
 
         Spacer(modifier = Modifier.height(8.dp))
-
-        // Action Buttons Row
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (status == DownloadStatus.DOWNLOADING || status == DownloadStatus.PROBING) {
-                TextButton(onClick = onPause) {
-                    Icon(Icons.Rounded.Pause, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Pause")
+            when (task.status) {
+                DownloadStatus.DOWNLOADING, DownloadStatus.PROBING, DownloadStatus.QUEUED, DownloadStatus.SCHEDULED -> {
+                    TextButton(onClick = onPause) {
+                        Icon(Icons.Rounded.Pause, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Pause")
+                    }
                 }
-            } else if (status == DownloadStatus.PAUSED || status == DownloadStatus.FAILED || status == DownloadStatus.QUEUED) {
-                TextButton(onClick = onResumeOrRetry) {
-                    Icon(
-                        imageVector = if (status == DownloadStatus.FAILED) Icons.Rounded.Refresh else Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(if (status == DownloadStatus.FAILED) "Retry" else "Resume")
+                DownloadStatus.PAUSED -> {
+                    TextButton(onClick = onResume) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Resume")
+                    }
+                }
+                DownloadStatus.FAILED -> {
+                    TextButton(onClick = onResume) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Retry")
+                    }
                 }
             }
-
-            IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+            IconButton(onClick = onDelete) {
                 Icon(
                     imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = "Remove Download",
-                    tint = WiFiXColors.TextMuted,
-                    modifier = Modifier.size(18.dp)
+                    contentDescription = "Delete Download",
+                    tint = WiFiXColors.TextMuted
                 )
             }
         }
@@ -539,15 +526,42 @@ private fun DownloadTaskCard(
 }
 
 @Composable
+private fun CategoryChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(50)
+    Text(
+        text = label,
+        color = if (selected) Color.White else WiFiXColors.TextSecondary,
+        fontSize = 12.sp,
+        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+        maxLines = 1,
+        modifier = Modifier
+            .clip(shape)
+            .background(if (selected) WiFiXColors.AccentBlue.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.06f))
+            .border(
+                width = 1.dp,
+                color = if (selected) WiFiXColors.AccentBlue else Color.White.copy(alpha = 0.14f),
+                shape = shape
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp)
+    )
+}
+
+@Composable
 private fun AddDownloadDialog(
+    defaultThreads: Int,
+    globalWifiOnly: Boolean,
     onDismiss: () -> Unit,
-    onStart: (String, Int, DownloadNetworkPolicy, String?, Long) -> Unit
+    onStart: (String, String?, Int, String, String?, Long) -> Unit
 ) {
     var url by remember { mutableStateOf("") }
-    var threads by remember { mutableIntStateOf(4) }
-    var policy by remember { mutableStateOf(DownloadNetworkPolicy.AUTO) }
-    var delayMinutes by remember { mutableLongStateOf(0L) }
+    var fileName by remember { mutableStateOf("") }
     var expectedSha by remember { mutableStateOf("") }
+    var threads by remember { mutableIntStateOf(defaultThreads) }
+    var policy by remember {
+        mutableStateOf(if (globalWifiOnly) DownloadConnectionPolicy.WIFI_ONLY else DownloadConnectionPolicy.AUTO)
+    }
+    var delayMinutes by remember { mutableLongStateOf(0L) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -566,45 +580,13 @@ private fun AddDownloadDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                TextButton(
-                    onClick = { url = "https://fsn1-speed.hetzner.com/100MB.bin" }
-                ) {
-                    Text("Use 100 MB Range-Test File (Hetzner)")
-                }
-
-                Text("Parallel Segments: $threads threads", style = MaterialTheme.typography.labelMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(1, 2, 4, 8).forEach { count ->
-                        SelectableMiniChip(
-                            label = "${count}x",
-                            selected = threads == count,
-                            onClick = { threads = count }
-                        )
-                    }
-                }
-
-                Text("Connection Policy", style = MaterialTheme.typography.labelMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    DownloadNetworkPolicy.entries.forEach { p ->
-                        SelectableMiniChip(
-                            label = p.label,
-                            selected = policy == p,
-                            onClick = { policy = p }
-                        )
-                    }
-                }
-
-                Text("Schedule Start", style = MaterialTheme.typography.labelMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(0L to "Now", 15L to "+15m", 60L to "+1h").forEach { (mins, lbl) ->
-                        SelectableMiniChip(
-                            label = lbl,
-                            selected = delayMinutes == mins,
-                            onClick = { delayMinutes = mins }
-                        )
-                    }
-                }
-
+                OutlinedTextField(
+                    value = fileName,
+                    onValueChange = { fileName = it },
+                    label = { Text("Custom Filename (Optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 OutlinedTextField(
                     value = expectedSha,
                     onValueChange = { expectedSha = it },
@@ -612,16 +594,58 @@ private fun AddDownloadDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                Text(text = "Parallel Threads", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(1, 2, 4, 6, 8).forEach { count ->
+                        CategoryChip(
+                            label = "${count}x",
+                            selected = threads == count,
+                            onClick = { threads = count }
+                        )
+                    }
+                }
+
+                Text(text = "Connection Policy", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        DownloadConnectionPolicy.AUTO to "Auto",
+                        DownloadConnectionPolicy.WIFI_ONLY to "Wi-Fi Only",
+                        DownloadConnectionPolicy.MOBILE_DATA to "Mobile"
+                    ).forEach { (key, label) ->
+                        CategoryChip(
+                            label = label,
+                            selected = policy == key,
+                            onClick = { policy = key }
+                        )
+                    }
+                }
+
+                Text(text = "Schedule Start", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(0L to "Now", 15L to "15m", 30L to "30m", 60L to "1h").forEach { (mins, label) ->
+                        CategoryChip(
+                            label = label,
+                            selected = delayMinutes == mins,
+                            onClick = { delayMinutes = mins }
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
             TextButton(
                 onClick = {
-                    onStart(url, threads, policy, expectedSha.ifBlank { null }, delayMinutes)
+                    onStart(
+                        url,
+                        fileName.takeIf { it.isNotBlank() },
+                        threads,
+                        policy,
+                        expectedSha.takeIf { it.isNotBlank() },
+                        delayMinutes
+                    )
                 }
-            ) {
-                Text(if (delayMinutes > 0L) "Schedule" else "Download")
-            }
+            ) { Text(if (delayMinutes > 0L) "Schedule" else "Download") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
@@ -630,22 +654,93 @@ private fun AddDownloadDialog(
 }
 
 @Composable
-private fun SelectableMiniChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit
+private fun DownloadSettingsDialog(
+    current: DownloadSettings,
+    onDismiss: () -> Unit,
+    onSave: (DownloadSettings) -> Unit
 ) {
-    val shape = RoundedCornerShape(12.dp)
-    Text(
-        text = label,
-        color = if (selected) Color.White else WiFiXColors.TextSecondary,
-        fontSize = 11.sp,
-        fontWeight = FontWeight.Medium,
-        modifier = Modifier
-            .clip(shape)
-            .background(if (selected) WiFiXColors.AccentBlue.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.06f))
-            .border(1.dp, if (selected) WiFiXColors.AccentBlue else Color.White.copy(alpha = 0.14f), shape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+    var defaultThreads by remember { mutableIntStateOf(current.defaultThreads) }
+    var maxConcurrent by remember { mutableIntStateOf(current.maxConcurrentDownloads) }
+    var wifiOnly by remember { mutableStateOf(current.wifiOnlyGlobal) }
+    var thresholdText by remember { mutableStateOf(current.mobileDataWarnThresholdMb.toString()) }
+    var subfolder by remember { mutableStateOf(current.saveSubfolder) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = WiFiXColors.SurfaceDeep,
+        title = { Text("Download Manager Settings") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(text = "Global Wi-Fi Only Mode", style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = wifiOnly, onCheckedChange = { wifiOnly = it })
+                }
+
+                Text(text = "Default Parallel Segments", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(2, 4, 6, 8).forEach { count ->
+                        CategoryChip(
+                            label = "${count}x",
+                            selected = defaultThreads == count,
+                            onClick = { defaultThreads = count }
+                        )
+                    }
+                }
+
+                Text(text = "Max Simultaneous Downloads", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(1, 2, 3, 4).forEach { count ->
+                        CategoryChip(
+                            label = "$count",
+                            selected = maxConcurrent == count,
+                            onClick = { maxConcurrent = count }
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = thresholdText,
+                    onValueChange = { thresholdText = it },
+                    label = { Text("Mobile Data Warning Threshold (MB)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = subfolder,
+                    onValueChange = { subfolder = it },
+                    label = { Text("Save Subfolder Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val threshold = thresholdText.toIntOrNull() ?: current.mobileDataWarnThresholdMb
+                    onSave(
+                        current.copy(
+                            defaultThreads = defaultThreads,
+                            maxConcurrentDownloads = maxConcurrent,
+                            wifiOnlyGlobal = wifiOnly,
+                            mobileDataWarnThresholdMb = threshold,
+                            saveSubfolder = subfolder
+                        )
+                    )
+                }
+            ) { Text("Save") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
     )
 }
