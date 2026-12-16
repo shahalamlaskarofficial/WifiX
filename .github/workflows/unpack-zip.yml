@@ -18,7 +18,7 @@ jobs:
           rm -rf app/src/main/java/com/wifix/app/core/download
           rm -rf app/src/main/java/com/wifix/app/core/bonding
           rm -rf server/wifix-bonding-relay
-          unzip -o *.zip -d .
+          unzip -o *.zip -x ".github/*" -d .
           rm -f *.zip
 
       - name: Commit and push unpacked files
