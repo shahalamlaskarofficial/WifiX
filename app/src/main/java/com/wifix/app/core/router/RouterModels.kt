@@ -3,6 +3,8 @@ package com.wifix.app.core.router
 enum class RouterPlatform(val displayName: String) {
     UNKNOWN("Not Probed"),
     OPENWRT_UBUS("OpenWrt (ubus JSON-RPC)"),
+    XIAOMI_MIWIFI("Xiaomi / MiWiFi Router (Read-Only)"),
+    JIO_GATEWAY("JioFiber / AirFiber Gateway (Read-Only)"),
     MIKROTIK_REST("MikroTik RouterOS REST"),
     ASUSWRT_DETECTED("AsusWRT (Read-Only Detected)"),
     GENERIC_READONLY("Standard / ISP Router (Read-Only)")
@@ -55,6 +57,7 @@ data class RouterClientDevice(
 
 data class RouterCompatibilityReport(
     val host: String = "",
+    val portalUrl: String? = null,
     val platform: RouterPlatform = RouterPlatform.UNKNOWN,
     val isReachable: Boolean = false,
     val supportsApiAuth: Boolean = false,
@@ -62,7 +65,8 @@ data class RouterCompatibilityReport(
     val supportsDeviceQos: Boolean = false,
     val supportsClientList: Boolean = false,
     val serverBanner: String? = null,
-    val summary: String = "Tap Detect Compatibility to probe your local router safely."
+    val modelInfo: String? = null,
+    val summary: String = "Tap Detect API to probe your connected Wi-Fi router safely."
 )
 
 data class RouterActionResult(

@@ -13,6 +13,7 @@ import com.wifix.app.core.network.ThroughputSample
 import com.wifix.app.core.permissions.PermissionHelper
 import com.wifix.app.core.permissions.PermissionStatus
 import com.wifix.app.data.db.WiFiXDatabase
+import com.wifix.app.data.prefs.AutomationPrefsStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,6 +42,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     private val trafficMeter = RealtimeTrafficMeter(intervalMs = 1_000L)
     private val latencyProbe = TcpLatencyProbe()
     private val downloadDao = WiFiXDatabase.getInstance(application).downloadDao()
+    private val automationStore = AutomationPrefsStore(application)
 
     private val _uiState = MutableStateFlow(
         DashboardUiState(permissions = PermissionHelper.checkStatus(application))
@@ -64,6 +66,12 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             downloadDao.observeActiveCount().collect { count ->
                 _uiState.update { it.copy(activeDownloadsCount = count) }
+            }
+        }
+
+        viewModelScope.launch {
+            automationStore.configFlow.collect { cfg ->
+                _uiState.update { it.copy(optimisationProfile = cfg.activeProfile.displayName) }
             }
         }
 

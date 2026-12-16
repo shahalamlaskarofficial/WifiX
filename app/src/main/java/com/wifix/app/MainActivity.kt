@@ -13,6 +13,7 @@ import com.wifix.app.core.permissions.PermissionHelper
 import com.wifix.app.ui.bonding.BondingViewModel
 import com.wifix.app.ui.browser.BrowserViewModel
 import com.wifix.app.ui.dashboard.DashboardViewModel
+import com.wifix.app.ui.doctor.DoctorViewModel
 import com.wifix.app.ui.downloads.DownloadsViewModel
 import com.wifix.app.ui.navigation.WiFiXApp
 import com.wifix.app.ui.router.RouterViewModel
@@ -29,6 +30,7 @@ class MainActivity : ComponentActivity() {
     private val browserViewModel: BrowserViewModel by viewModels()
     private val wifiOptViewModel: WifiOptViewModel by viewModels()
     private val routerViewModel: RouterViewModel by viewModels()
+    private val doctorViewModel: DoctorViewModel by viewModels()
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -61,6 +63,7 @@ class MainActivity : ComponentActivity() {
                     browserViewModel = browserViewModel,
                     wifiOptViewModel = wifiOptViewModel,
                     routerViewModel = routerViewModel,
+                    doctorViewModel = doctorViewModel,
                     onRequestPermissions = {
                         permissionLauncher.launch(PermissionHelper.requiredRuntimePermissions())
                     },
@@ -80,5 +83,6 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         dashboardViewModel.refreshPermissions()
+        doctorViewModel.refreshAppUsage()
     }
 }

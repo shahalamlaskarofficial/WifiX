@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Security
@@ -76,6 +77,7 @@ fun RouterScreen(
     onSaveConfig: (RouterConnectionConfig) -> Unit,
     onDetectCompatibility: () -> Unit,
     onConnectAndSync: () -> Unit,
+    onOpenRouterPortal: (String) -> Unit,
     onApplyQosProfile: (RouterQosProfile) -> Unit,
     onApplyDevicePolicy: (RouterClientDevice, DevicePriorityTier, Int, Int) -> Unit,
     onCreateBackup: () -> Unit,
@@ -87,7 +89,7 @@ fun RouterScreen(
     var showConfigDialog by remember { mutableStateOf(false) }
     var editingDevice by remember { mutableStateOf<RouterClientDevice?>(null) }
 
-    LaunchedEffect(networkSnapshot.wifi.isConnected) {
+    LaunchedEffect(networkSnapshot.wifi.isConnected, networkSnapshot.wifi.ssid) {
         onRefreshGateway()
     }
 
@@ -111,7 +113,7 @@ fun RouterScreen(
                     Column {
                         Text(text = "Router Manager", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            text = "${if (state.config.useHttps) "https" else "http"}://${state.config.host}:${state.config.port} (User: ${state.config.username})",
+                            text = "${if (state.config.useHttps) "https" else "http"}://${state.config.host}:${state.config.port} (Admin: ${state.config.username})",
                             style = MaterialTheme.typography.labelMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -126,11 +128,14 @@ fun RouterScreen(
             state.detectedGatewayIp?.let { gw ->
                 if (gw != state.config.host) {
                     Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Detected Wi-Fi gateway: $gw (tap edit icon to use it)",
-                        color = WiFiXColors.AccentBlueSoft,
-                        fontSize = 11.sp
-                    )
+                    OutlinedButton(
+                        onClick = {
+                            onSaveConfig(state.config.copy(host = gw, port = 80, useHttps = false))
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Switch to Detected Wi-Fi Gateway ($gw)")
+                    }
                 }
             }
 
@@ -140,7 +145,7 @@ fun RouterScreen(
                     label = state.compatibility.platform.displayName,
                     dotColor = when (state.compatibility.platform) {
                         RouterPlatform.OPENWRT_UBUS -> WiFiXColors.StatusGood
-                        RouterPlatform.MIKROTIK_REST -> WiFiXColors.AccentBlue
+                        RouterPlatform.XIAOMI_MIWIFI, RouterPlatform.JIO_GATEWAY, RouterPlatform.MIKROTIK_REST -> WiFiXColors.AccentBlue
                         RouterPlatform.GENERIC_READONLY, RouterPlatform.ASUSWRT_DETECTED -> WiFiXColors.StatusWarn
                         RouterPlatform.UNKNOWN -> WiFiXColors.TextMuted
                     }
@@ -148,6 +153,11 @@ fun RouterScreen(
                 if (state.isAuthenticated) {
                     StatusPill(label = "Authenticated", dotColor = WiFiXColors.StatusGood)
                 }
+            }
+
+            state.compatibility.modelInfo?.let { model ->
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(text = "Detected Hardware: $model", color = WiFiXColors.AccentBlueSoft, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -176,7 +186,20 @@ fun RouterScreen(
                 }
             }
 
-            state.statusMessage?.let { msg ->
+            val portalTarget = state.compatibility.portalUrl ?: state.detectedGatewayIp?.let { "http://$it" }
+            if (portalTarget != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { onOpenRouterPortal(portalTarget) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Open Router Web Portal ($portalTarget)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+
+            state.actionNote?.let { msg ->
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = msg,
@@ -186,7 +209,7 @@ fun RouterScreen(
             }
         }
 
-        // 2. SQM & QoS Profiles Card (Enabled strictly when authenticated & router supports SQM)
+        // 2. SQM & QoS Profiles Card
         GlassCard(modifier = Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.Tune, contentDescription = null, tint = WiFiXColors.AccentViolet, modifier = Modifier.size(19.dp))
@@ -201,7 +224,7 @@ fun RouterScreen(
                     val curDesc = cur?.let { "Current: ${it.qdisc} (${it.downloadKbps}/${it.uploadKbps} Kbps)" } ?: "SQM ready"
                     "$curDesc | Plan baseline: ${String.format(Locale.US, "%.0f/%.0f", state.ispPlan.subscribedDownloadMbps, state.ispPlan.subscribedUploadMbps)} Mbps. Automatic backup runs before every change."
                 } else {
-                    "Requires an authenticated OpenWrt router with SQM (luci-app-sqm). Controls stay disabled on unsupported routers to guarantee no fake changes."
+                    "Automated SQM writes require OpenWrt (luci-app-sqm). On stock MiWiFi/Jio/ISP routers, use 'Open Router Web Portal' above to configure QoS directly."
                 },
                 style = MaterialTheme.typography.bodyMedium
             )
@@ -243,7 +266,7 @@ fun RouterScreen(
             }
         }
 
-        // 3. Connected LAN Devices & Per-Device Prioritisation Card
+        // 3. Connected LAN Devices & Per-Device Prioritisation
         GlassCard(modifier = Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.Devices, contentDescription = null, tint = WiFiXColors.AccentBlueSoft, modifier = Modifier.size(19.dp))
@@ -291,7 +314,7 @@ fun RouterScreen(
             }
         }
 
-        // 4. Configuration Backups & Rollback Card
+        // 4. Configuration Backups & Rollback
         GlassCard(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -328,7 +351,6 @@ fun RouterScreen(
             }
         }
 
-        // Security note
         GlassCard(modifier = Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.Security, contentDescription = null, tint = WiFiXColors.AccentBlueSoft, modifier = Modifier.size(18.dp))
@@ -435,8 +457,12 @@ private fun RouterCredentialsDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (!detectedGateway.isNullOrBlank()) {
-                    OutlinedButton(onClick = { host = detectedGateway }) {
-                        Text("Use Detected Gateway ($detectedGateway)")
+                    OutlinedButton(onClick = {
+                        host = detectedGateway
+                        useHttps = false
+                        portText = "80"
+                    }) {
+                        Text("Use Detected Gateway ($detectedGateway, HTTP)")
                     }
                 }
                 OutlinedTextField(
@@ -449,7 +475,7 @@ private fun RouterCredentialsDialog(
                 OutlinedTextField(
                     value = portText,
                     onValueChange = { portText = it },
-                    label = { Text("Port (80 or 443)") },
+                    label = { Text("Port (80 for HTTP, 443 for HTTPS)") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth()
@@ -459,7 +485,7 @@ private fun RouterCredentialsDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Use HTTPS", style = MaterialTheme.typography.bodyMedium)
+                    Text("Use HTTPS (only if router has valid TLS)", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                     Switch(
                         checked = useHttps,
                         onCheckedChange = {
@@ -472,14 +498,15 @@ private fun RouterCredentialsDialog(
                 OutlinedTextField(
                     value = username,
                     onValueChange = { username = it },
-                    label = { Text("Admin Username") },
+                    label = { Text("Router Admin Username (admin / root)") },
+                    supportingText = { Text("Router login user, not your Wi-Fi name") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it },
-                    label = { Text("Admin Password (Keystore Encrypted)") },
+                    label = { Text("Router Admin Password (Keystore)") },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth()

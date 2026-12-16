@@ -1,5 +1,6 @@
 package com.wifix.app.core.browser
 
+import com.wifix.app.core.router.RouterProtocolUtils
 import com.wifix.app.data.prefs.BrowserSearchEngine
 import java.net.URI
 import java.net.URLEncoder
@@ -43,6 +44,10 @@ object BrowserUtils {
             return trimmed
         }
         if (lower.startsWith("http://")) {
+            val host = extractHost(trimmed)
+            if (host != null && RouterProtocolUtils.isLocalLanHost(host)) {
+                return trimmed
+            }
             return if (httpsOnlyMode) {
                 "https://" + trimmed.substring(7)
             } else {

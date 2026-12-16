@@ -6,3 +6,5 @@
 -keep class com.wifix.app.core.wifi.** { *; }
 -keep class com.wifix.app.core.dns.** { *; }
 -keep class com.wifix.app.core.router.** { *; }
+-keep class com.wifix.app.core.doctor.** { *; }
+-keep class com.wifix.app.core.automation.** { *; }

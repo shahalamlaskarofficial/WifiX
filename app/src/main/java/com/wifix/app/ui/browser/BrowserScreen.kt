@@ -505,9 +505,12 @@ fun BrowserScreen(
                                         val targetUrl = request?.url?.toString() ?: return false
                                         val currentTab = latestTabs.firstOrNull { it.id == activeTab.id } ?: activeTab
 
-                                        // Enforce HTTPS-Only policy
+                                        // Enforce HTTPS-Only policy for public internet (permit local RFC 1918 router portals)
+                                        val targetHost = BrowserUtils.extractHost(targetUrl)
+                                        val isLocalRouter = targetHost != null && com.wifix.app.core.router.RouterProtocolUtils.isLocalLanHost(targetHost)
                                         if (targetUrl.startsWith("http://", ignoreCase = true) &&
-                                            latestSettings.httpsOnlyMode
+                                            latestSettings.httpsOnlyMode &&
+                                            !isLocalRouter
                                         ) {
                                             val upgraded = "https://" + targetUrl.substring(7)
                                             onCleartextBlocked(activeTab.id, targetUrl)

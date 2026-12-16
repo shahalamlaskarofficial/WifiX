@@ -12,7 +12,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLHandshakeException
 
 data class RouterSyncState(
     val authenticated: Boolean = false,
@@ -25,15 +28,24 @@ data class RouterSyncState(
 
 /**
  * Authorized local router integration client.
- * - Strictly validates RFC 1918 LAN targets before sending any credentials.
- * - Probes compatibility before allowing any QoS/SQM modifications.
- * - Supports authenticated OpenWrt ubus JSON-RPC (SQM + nft-qos + DHCP leases + Backup/Rollback).
- * - Flags ISP-locked / unsupported routers transparently as Read-Only instead of faking controls.
+ * - Strictly validates RFC 1918 LAN targets before sending any request or credentials.
+ * - Automatically probes preferred scheme first, then falls back cleanly between HTTP (80) and HTTPS (443).
+ * - Reports exact transport errors (self-signed router cert, closed port, etc.) instead of generic failures.
+ * - Detects OpenWrt ubus, Xiaomi MiWiFi (192.168.31.1), JioFiber/AirFiber, MikroTik REST, AsusWRT, and generic gateways.
  */
 class RouterManagementClient(
     private val dao: WifiRouterDao
 ) {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+
+    private data class HttpProbeOutcome(
+        val code: Int? = null,
+        val serverHeader: String? = null,
+        val authHeader: String? = null,
+        val body: String = "",
+        val sslSelfSigned: Boolean = false,
+        val errorMessage: String? = null
+    )
 
     suspend fun detectCompatibility(
         config: RouterConnectionConfig,
@@ -50,91 +62,150 @@ class RouterManagementClient(
         }
 
         val client = buildLanClient(wifiNetwork)
-        val baseUrl = buildBaseUrl(config)
+        val candidateBases = buildCandidateBaseUrls(config)
+        var lastError: String? = null
+        var sawSelfSignedHttps = false
 
-        // 1. Probe OpenWrt /ubus JSON-RPC endpoint safely
-        val ubusProbeReq = Request.Builder()
-            .url("$baseUrl/ubus")
-            .post("""{"jsonrpc":"2.0","id":1,"method":"list","params":["00000000000000000000000000000000"]}""".toRequestBody(jsonMedia))
-            .build()
-
-        val ubusCheck = runCatching {
-            client.newCall(ubusProbeReq).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                val banner = resp.header("Server")
-                Triple(resp.code, body, banner)
-            }
-        }.getOrNull()
-
-        if (ubusCheck != null && (ubusCheck.second.contains("jsonrpc") || (ubusCheck.first == 200 && ubusCheck.second.contains("result")))) {
-            return@withContext RouterCompatibilityReport(
-                host = host,
-                platform = RouterPlatform.OPENWRT_UBUS,
-                isReachable = true,
-                supportsApiAuth = true,
-                supportsSqm = false,
-                supportsDeviceQos = false,
-                supportsClientList = true,
-                serverBanner = ubusCheck.third ?: "uhttpd / OpenWrt",
-                summary = "OpenWrt ubus JSON-RPC detected. Authenticate with your router admin credentials to verify installed SQM/QoS modules."
+        for (baseUrl in candidateBases) {
+            // 1. Probe OpenWrt /ubus JSON-RPC
+            val ubusRes = executePost(
+                client = client,
+                url = "$baseUrl/ubus",
+                body = """{"jsonrpc":"2.0","id":1,"method":"list","params":["00000000000000000000000000000000"]}"""
             )
-        }
+            if (ubusRes.sslSelfSigned) sawSelfSignedHttps = true
+            if (ubusRes.errorMessage != null) lastError = ubusRes.errorMessage
 
-        // 2. Probe MikroTik RouterOS v7 REST endpoint
-        val mikrotikReq = Request.Builder()
-            .url("$baseUrl/rest/system/resource")
-            .get()
-            .build()
-
-        val mikrotikCheck = runCatching {
-            client.newCall(mikrotikReq).execute().use { resp ->
-                Pair(resp.code, resp.header("WWW-Authenticate").orEmpty())
-            }
-        }.getOrNull()
-
-        if (mikrotikCheck != null && mikrotikCheck.first == 401 && mikrotikCheck.second.contains("Basic", ignoreCase = true)) {
-            return@withContext RouterCompatibilityReport(
-                host = host,
-                platform = RouterPlatform.MIKROTIK_REST,
-                isReachable = true,
-                supportsApiAuth = true,
-                supportsSqm = false,
-                supportsDeviceQos = false,
-                supportsClientList = false,
-                serverBanner = "MikroTik RouterOS REST",
-                summary = "MikroTik RouterOS REST interface detected (HTTP 401). Automated UCI/SQM writes apply to OpenWrt; manage RouterOS Simple Queues via HTTPS REST or WinBox."
-            )
-        }
-
-        // 3. Probe generic router web interface
-        val rootReq = Request.Builder().url(baseUrl).get().build()
-        val rootCheck = runCatching {
-            client.newCall(rootReq).execute().use { resp ->
-                val body = resp.body?.string().orEmpty().take(2048)
-                Triple(resp.code, resp.header("Server"), body)
-            }
-        }.getOrNull()
-
-        if (rootCheck != null) {
-            val combined = "${rootCheck.second.orEmpty()} ${rootCheck.third}".lowercase()
-            if (combined.contains("asus") || combined.contains("asuswrt")) {
+            if (ubusRes.code != null && (ubusRes.body.contains("jsonrpc") || (ubusRes.code == 200 && ubusRes.body.contains("result")))) {
                 return@withContext RouterCompatibilityReport(
                     host = host,
-                    platform = RouterPlatform.ASUSWRT_DETECTED,
+                    portalUrl = baseUrl,
+                    platform = RouterPlatform.OPENWRT_UBUS,
                     isReachable = true,
-                    supportsApiAuth = false,
-                    serverBanner = rootCheck.second ?: "AsusWRT",
-                    summary = "AsusWRT web interface detected (HTTP ${rootCheck.first}). Read-only in WiFiX—use the official ASUS Router app or web UI for Adaptive QoS."
+                    supportsApiAuth = true,
+                    supportsSqm = false,
+                    supportsDeviceQos = false,
+                    supportsClientList = true,
+                    serverBanner = ubusRes.serverHeader ?: "uhttpd / OpenWrt",
+                    summary = "OpenWrt ubus JSON-RPC detected at $baseUrl. Log in with your router admin credentials (usually 'root') to check SQM/QoS packages."
                 )
             }
 
+            // 2. Probe Xiaomi / MiWiFi public init_info API (common on 192.168.31.1)
+            val miRes = executeGet(client, "$baseUrl/cgi-bin/luci/api/xqsystem/init_info")
+            if (miRes.sslSelfSigned) sawSelfSignedHttps = true
+            if (miRes.code == 200 && (miRes.body.contains("\"hardware\"") || miRes.body.contains("\"romversion\""))) {
+                val hw = RouterProtocolUtils.extractStringField(miRes.body, "hardware").orEmpty()
+                val rom = RouterProtocolUtils.extractStringField(miRes.body, "romversion").orEmpty()
+                val routerName = RouterProtocolUtils.extractStringField(miRes.body, "routername").orEmpty()
+                val modelText = listOf(routerName, hw, rom).filter { it.isNotBlank() }.joinToString(" | ")
+                return@withContext RouterCompatibilityReport(
+                    host = host,
+                    portalUrl = baseUrl,
+                    platform = RouterPlatform.XIAOMI_MIWIFI,
+                    isReachable = true,
+                    supportsApiAuth = false,
+                    serverBanner = miRes.serverHeader ?: "MiWiFi LuCI",
+                    modelInfo = modelText.ifBlank { "Xiaomi / MiWiFi" },
+                    summary = "Xiaomi / MiWiFi router detected at $baseUrl${if (modelText.isNotBlank()) " ($modelText)" else ""}. Stock MiWiFi firmware does not expose OpenWrt ubus SQM; tap Open Router Portal below to manage QoS directly."
+                )
+            }
+
+            // 3. Probe MikroTik RouterOS v7 REST API
+            val mkRes = executeGet(client, "$baseUrl/rest/system/resource")
+            if (mkRes.code == 401 && mkRes.authHeader?.contains("Basic", ignoreCase = true) == true) {
+                return@withContext RouterCompatibilityReport(
+                    host = host,
+                    portalUrl = baseUrl,
+                    platform = RouterPlatform.MIKROTIK_REST,
+                    isReachable = true,
+                    supportsApiAuth = true,
+                    serverBanner = "MikroTik RouterOS REST",
+                    summary = "MikroTik RouterOS REST detected at $baseUrl (HTTP 401). OpenWrt SQM controls do not apply; manage Simple Queues via RouterOS web UI or WinBox."
+                )
+            }
+
+            // 4. Probe Root Admin Web Page (catches JioFiber / Jio AirFiber / AsusWRT / TP-Link / ZTE / ISP gateways)
+            val rootRes = executeGet(client, baseUrl)
+            if (rootRes.sslSelfSigned) sawSelfSignedHttps = true
+            if (rootRes.errorMessage != null) lastError = rootRes.errorMessage
+
+            if (rootRes.code != null) {
+                val combined = "${rootRes.serverHeader.orEmpty()} ${rootRes.body}".lowercase()
+                return@withContext when {
+                    combined.contains("jio") || combined.contains("centrale") || combined.contains("jiofiber") || combined.contains("airfiber") -> {
+                        RouterCompatibilityReport(
+                            host = host,
+                            portalUrl = baseUrl,
+                            platform = RouterPlatform.JIO_GATEWAY,
+                            isReachable = true,
+                            supportsApiAuth = false,
+                            serverBanner = rootRes.serverHeader ?: "Jio Gateway HTTP ${rootRes.code}",
+                            summary = "JioFiber / AirFiber gateway detected at $baseUrl. ISP-locked Jio routers do not expose an open SQM/QoS API—open the router portal or MyJio app for authorized management."
+                        )
+                    }
+                    combined.contains("miwifi") || combined.contains("xiaoqiang") || combined.contains("xiaomi") -> {
+                        RouterCompatibilityReport(
+                            host = host,
+                            portalUrl = baseUrl,
+                            platform = RouterPlatform.XIAOMI_MIWIFI,
+                            isReachable = true,
+                            supportsApiAuth = false,
+                            serverBanner = rootRes.serverHeader ?: "MiWiFi HTTP ${rootRes.code}",
+                            summary = "Xiaomi / MiWiFi web portal detected at $baseUrl. Automated ubus SQM requires OpenWrt firmware; tap Open Router Portal to adjust router QoS directly."
+                        )
+                    }
+                    combined.contains("asus") || combined.contains("asuswrt") -> {
+                        RouterCompatibilityReport(
+                            host = host,
+                            portalUrl = baseUrl,
+                            platform = RouterPlatform.ASUSWRT_DETECTED,
+                            isReachable = true,
+                            supportsApiAuth = false,
+                            serverBanner = rootRes.serverHeader ?: "AsusWRT",
+                            summary = "AsusWRT router detected at $baseUrl (HTTP ${rootRes.code}). Read-only in WiFiX—manage Adaptive QoS in the router web portal or official ASUS app."
+                        )
+                    }
+                    else -> {
+                        RouterCompatibilityReport(
+                            host = host,
+                            portalUrl = baseUrl,
+                            platform = RouterPlatform.GENERIC_READONLY,
+                            isReachable = true,
+                            supportsApiAuth = false,
+                            serverBanner = rootRes.serverHeader ?: "HTTP ${rootRes.code}",
+                            summary = "Router web portal reached at $baseUrl (HTTP ${rootRes.code}), but no OpenWrt ubus API is present. QoS controls remain disabled rather than simulated; tap Open Router Portal below."
+                        )
+                    }
+                }
+            }
+        }
+
+        // 5. Fallback raw TCP port check to diagnose self-signed HTTPS or non-HTTP gateway cleanly
+        val port80Open = isTcpPortOpen(host, 80, wifiNetwork)
+        val port443Open = isTcpPortOpen(host, 443, wifiNetwork)
+
+        if (sawSelfSignedHttps || port443Open) {
             return@withContext RouterCompatibilityReport(
                 host = host,
+                portalUrl = if (port80Open) "http://$host" else "https://$host",
                 platform = RouterPlatform.GENERIC_READONLY,
                 isReachable = true,
                 supportsApiAuth = false,
-                serverBanner = rootCheck.second ?: "HTTP ${rootCheck.first}",
-                summary = "Local router reachable ($baseUrl), but no OpenWrt ubus API was detected. QoS/SQM controls are disabled rather than simulated; configure QoS directly in your router's admin portal."
+                serverBanner = if (sawSelfSignedHttps) "HTTPS (Self-Signed LAN Cert)" else "TCP 443 Open",
+                summary = "Router $host is reachable on HTTPS port 443, but uses a self-signed certificate that Android's strict TLS check rejects. Disable 'Use HTTPS' (try HTTP port 80) or open the router portal in your browser."
+            )
+        }
+
+        if (port80Open) {
+            return@withContext RouterCompatibilityReport(
+                host = host,
+                portalUrl = "http://$host",
+                platform = RouterPlatform.GENERIC_READONLY,
+                isReachable = true,
+                supportsApiAuth = false,
+                serverBanner = "TCP 80 Open",
+                summary = "Router $host responded on TCP port 80, but HTTP inspection returned: ${lastError ?: "non-standard response"}. Note: if your gateway IP is not in Android's cleartext LAN list, open it via HTTPS or your browser."
             )
         }
 
@@ -142,7 +213,7 @@ class RouterManagementClient(
             host = host,
             platform = RouterPlatform.UNKNOWN,
             isReachable = false,
-            summary = "Could not reach $baseUrl over Wi-Fi. Check gateway IP, HTTPS toggle, and ensure your phone is connected to the router's Wi-Fi."
+            summary = "Could not reach $host on HTTP (80) or HTTPS (443) over Wi-Fi (${lastError ?: "timeout"}). Confirm your phone is connected to Wi-Fi and verify the gateway IP."
         )
     }
 
@@ -160,40 +231,44 @@ class RouterManagementClient(
         }
 
         val client = buildLanClient(wifiNetwork)
-        val ubusUrl = "${buildBaseUrl(config)}/ubus"
+        val baseUrl = compat.portalUrl ?: buildBaseUrl(config)
+        val ubusUrl = "$baseUrl/ubus"
 
-        val loginResp = postUbus(
+        val loginOutcome = executePost(
             client,
             ubusUrl,
             RouterProtocolUtils.buildUbusLoginPayload(config.username, config.password)
-        ) ?: return@withContext RouterSyncState(
-            authenticated = false,
-            compatibility = compat,
-            statusNote = "Login request to $ubusUrl failed."
         )
+        if (loginOutcome.code == null) {
+            return@withContext RouterSyncState(
+                authenticated = false,
+                compatibility = compat,
+                statusNote = "Login request to $ubusUrl failed: ${loginOutcome.errorMessage ?: "connection error"}"
+            )
+        }
 
-        val token = RouterProtocolUtils.parseUbusSessionToken(loginResp)
+        val token = RouterProtocolUtils.parseUbusSessionToken(loginOutcome.body)
         if (token == null) {
             return@withContext RouterSyncState(
                 authenticated = false,
                 compatibility = compat,
-                statusNote = "Authentication rejected by OpenWrt. Verify username/password and rpcd ubus permissions."
+                statusNote = "Authentication rejected by OpenWrt. Use your router admin username (usually 'root', not your Wi-Fi SSID) and admin password."
             )
         }
 
-        val configsResp = postUbus(client, ubusUrl, RouterProtocolUtils.buildUciConfigsPayload(token)).orEmpty()
+        val configsResp = executePost(client, ubusUrl, RouterProtocolUtils.buildUciConfigsPayload(token)).body
         val uciPackages = RouterProtocolUtils.parseUciConfigsList(configsResp)
         val hasSqm = uciPackages.contains("sqm")
         val hasNftQos = uciPackages.contains("nft-qos") || uciPackages.contains("qos")
 
         var currentSqm: SqmConfigSnapshot? = null
         if (hasSqm) {
-            val sqmRaw = postUbus(client, ubusUrl, RouterProtocolUtils.buildUciGetPayload(token, "sqm")).orEmpty()
+            val sqmRaw = executePost(client, ubusUrl, RouterProtocolUtils.buildUciGetPayload(token, "sqm")).body
             currentSqm = parseOpenWrtSqmGetResponse(sqmRaw)
         }
 
         val leasePayload = RouterProtocolUtils.buildUbusCallPayload(token, "luci-rpc", "getDHCPLeases", "{}", id = 10)
-        val leaseResp = postUbus(client, ubusUrl, leasePayload).orEmpty()
+        val leaseResp = executePost(client, ubusUrl, leasePayload).body
         val clients = RouterProtocolUtils.parseDhcpLeases(leaseResp)
 
         val updatedCompat = compat.copy(
@@ -225,14 +300,16 @@ class RouterManagementClient(
     ): RouterActionResult = withContext(Dispatchers.IO) {
         val client = buildLanClient(wifiNetwork)
         val ubusUrl = "${buildBaseUrl(config)}/ubus"
-        val raw = postUbus(client, ubusUrl, RouterProtocolUtils.buildUciGetPayload(sessionToken, "sqm"))
-            ?: return@withContext RouterActionResult(false, "Unable to read current SQM configuration from router.")
+        val res = executePost(client, ubusUrl, RouterProtocolUtils.buildUciGetPayload(sessionToken, "sqm"))
+        if (res.code == null || res.body.isBlank()) {
+            return@withContext RouterActionResult(false, "Unable to read current SQM configuration from router.")
+        }
 
-        val parsed = parseOpenWrtSqmGetResponse(raw)
+        val parsed = parseOpenWrtSqmGetResponse(res.body)
         val normalizedJson = if (parsed != null) {
             RouterProtocolUtils.serializeSqmSnapshot(parsed)
         } else {
-            raw.take(4096)
+            res.body.take(4096)
         }
 
         val id = dao.insertRouterBackup(
@@ -280,22 +357,21 @@ class RouterManagementClient(
         val client = buildLanClient(wifiNetwork)
         val ubusUrl = "${buildBaseUrl(config)}/ubus"
 
-        val setResp = postUbus(
+        val setResp = executePost(
             client,
             ubusUrl,
             RouterProtocolUtils.buildUciSetSqmPayload(sessionToken, targetSnapshot)
-        ) ?: return@withContext RouterActionResult(false, "Failed to send SQM uci.set command.")
-
-        if (RouterProtocolUtils.parseUbusResultCode(setResp) != 0) {
+        )
+        if (setResp.code == null || RouterProtocolUtils.parseUbusResultCode(setResp.body) != 0) {
             return@withContext RouterActionResult(false, "Router rejected SQM update (verify rpcd write ACL for uci sqm).")
         }
 
-        val commitResp = postUbus(
+        val commitResp = executePost(
             client,
             ubusUrl,
             RouterProtocolUtils.buildUciCommitPayload(sessionToken, "sqm")
         )
-        if (commitResp == null || RouterProtocolUtils.parseUbusResultCode(commitResp) != 0) {
+        if (commitResp.code == null || RouterProtocolUtils.parseUbusResultCode(commitResp.body) != 0) {
             return@withContext RouterActionResult(false, "Failed to commit SQM changes on router.")
         }
 
@@ -306,11 +382,11 @@ class RouterManagementClient(
             argsJson = """{"name":"sqm","action":"restart"}""",
             id = 12
         )
-        postUbus(client, ubusUrl, reloadPayload)
+        executePost(client, ubusUrl, reloadPayload)
 
         RouterActionResult(
             success = true,
-            message = "Applied ${profile.title} (${targetSnapshot.qdisc}, ${targetSnapshot.downloadKbps} / ${targetSnapshot.uploadKbps} Kbps). Backup #${backupRes.backupId} saved for rollback.",
+            message = "Applied ${profile.title} (${targetSnapshot.qdisc}, ${targetSnapshot.downloadKbps} / ${targetSnapshot.uploadKbps} Kbps). Backup #${backupRes.backupId} saved.",
             backupId = backupRes.backupId
         )
     }
@@ -327,7 +403,7 @@ class RouterManagementClient(
         val dlLimit = if (device.downloadLimitKbps > 0) device.downloadLimitKbps else 10_000 * device.priority.multiplierPercent / 100
         val ulLimit = if (device.uploadLimitKbps > 0) device.uploadLimitKbps else 5_000 * device.priority.multiplierPercent / 100
 
-        val setResp = postUbus(
+        val setResp = executePost(
             client,
             ubusUrl,
             RouterProtocolUtils.buildDeviceBandwidthLimitPayload(
@@ -337,16 +413,15 @@ class RouterManagementClient(
                 downloadKbps = dlLimit,
                 uploadKbps = ulLimit
             )
-        ) ?: return@withContext RouterActionResult(false, "Failed to communicate with router nft-qos.")
-
-        if (RouterProtocolUtils.parseUbusResultCode(setResp) != 0) {
+        )
+        if (setResp.code == null || RouterProtocolUtils.parseUbusResultCode(setResp.body) != 0) {
             return@withContext RouterActionResult(
                 false,
                 "Router rejected device rule. Confirm nft-qos package is installed and writable by ubus."
             )
         }
 
-        postUbus(client, ubusUrl, RouterProtocolUtils.buildUciCommitPayload(sessionToken, "nft-qos"))
+        executePost(client, ubusUrl, RouterProtocolUtils.buildUciCommitPayload(sessionToken, "nft-qos"))
         RouterActionResult(
             true,
             "Applied ${device.priority.label} ($dlLimit / $ulLimit Kbps) to ${device.hostname} (${device.ipAddress})."
@@ -368,16 +443,68 @@ class RouterManagementClient(
         val client = buildLanClient(wifiNetwork)
         val ubusUrl = "${buildBaseUrl(config)}/ubus"
 
-        val setResp = postUbus(client, ubusUrl, RouterProtocolUtils.buildUciSetSqmPayload(sessionToken, snapshot))
-        if (setResp == null || RouterProtocolUtils.parseUbusResultCode(setResp) != 0) {
+        val setResp = executePost(client, ubusUrl, RouterProtocolUtils.buildUciSetSqmPayload(sessionToken, snapshot))
+        if (setResp.code == null || RouterProtocolUtils.parseUbusResultCode(setResp.body) != 0) {
             return@withContext RouterActionResult(false, "Rollback rejected by router during uci.set.")
         }
 
-        postUbus(client, ubusUrl, RouterProtocolUtils.buildUciCommitPayload(sessionToken, "sqm"))
+        executePost(client, ubusUrl, RouterProtocolUtils.buildUciCommitPayload(sessionToken, "sqm"))
         RouterActionResult(
             true,
             "Rolled back SQM to backup #${backup.id} (${snapshot.qdisc}, ${snapshot.downloadKbps}/${snapshot.uploadKbps} Kbps)."
         )
+    }
+
+    private fun buildCandidateBaseUrls(config: RouterConnectionConfig): List<String> {
+        val host = config.host.trim()
+        val primary = buildBaseUrl(config)
+        val fallback = if (config.useHttps) "http://$host" else "https://$host"
+        return listOf(primary, fallback).distinct()
+    }
+
+    private fun executeGet(client: OkHttpClient, url: String): HttpProbeOutcome {
+        return try {
+            val req = Request.Builder().url(url).get().build()
+            client.newCall(req).execute().use { resp ->
+                HttpProbeOutcome(
+                    code = resp.code,
+                    serverHeader = resp.header("Server"),
+                    authHeader = resp.header("WWW-Authenticate"),
+                    body = resp.body?.string().orEmpty().take(4096)
+                )
+            }
+        } catch (ssl: SSLHandshakeException) {
+            HttpProbeOutcome(sslSelfSigned = true, errorMessage = "Self-signed HTTPS cert rejected")
+        } catch (e: Exception) {
+            HttpProbeOutcome(errorMessage = e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    private fun executePost(client: OkHttpClient, url: String, body: String): HttpProbeOutcome {
+        return try {
+            val req = Request.Builder().url(url).post(body.toRequestBody(jsonMedia)).build()
+            client.newCall(req).execute().use { resp ->
+                HttpProbeOutcome(
+                    code = resp.code,
+                    serverHeader = resp.header("Server"),
+                    body = resp.body?.string().orEmpty().take(8192)
+                )
+            }
+        } catch (ssl: SSLHandshakeException) {
+            HttpProbeOutcome(sslSelfSigned = true, errorMessage = "Self-signed HTTPS cert rejected")
+        } catch (e: Exception) {
+            HttpProbeOutcome(errorMessage = e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    private fun isTcpPortOpen(host: String, port: Int, wifiNetwork: Network?): Boolean {
+        return runCatching {
+            val sock = wifiNetwork?.socketFactory?.createSocket() ?: Socket()
+            sock.use {
+                it.connect(InetSocketAddress(host, port), 1_500)
+                true
+            }
+        }.getOrDefault(false)
     }
 
     private fun parseOpenWrtSqmGetResponse(rawJson: String): SqmConfigSnapshot? {
@@ -402,18 +529,6 @@ class RouterManagementClient(
         )
     }
 
-    private fun postUbus(client: OkHttpClient, url: String, jsonBody: String): String? {
-        return runCatching {
-            val req = Request.Builder()
-                .url(url)
-                .post(jsonBody.toRequestBody(jsonMedia))
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) resp.body?.string() else null
-            }
-        }.getOrNull()
-    }
-
     private fun buildBaseUrl(config: RouterConnectionConfig): String {
         val scheme = if (config.useHttps) "https" else "http"
         val defaultPort = if (config.useHttps) 443 else 80
@@ -427,9 +542,10 @@ class RouterManagementClient(
 
     private fun buildLanClient(wifiNetwork: Network?): OkHttpClient {
         val builder = OkHttpClient.Builder()
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(6, TimeUnit.SECONDS)
-            .writeTimeout(6, TimeUnit.SECONDS)
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .writeTimeout(5, TimeUnit.SECONDS)
+            .followRedirects(true)
 
         if (wifiNetwork != null) {
             builder.socketFactory(wifiNetwork.socketFactory)

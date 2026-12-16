@@ -35,7 +35,7 @@ data class RouterUiState(
     val currentSqm: SqmConfigSnapshot? = null,
     val clients: List<RouterClientDevice> = emptyList(),
     val backups: List<RouterBackupEntity> = emptyList(),
-    val statusMessage: String? = null,
+    val actionNote: String? = null,
     val isError: Boolean = false
 )
 
@@ -73,7 +73,14 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
 
     fun refreshGatewayDetection(snapshot: NetworkSnapshot) {
         val link = wifiAnalyzer.readRouterLinkDetails(snapshot.wifi.networkHandle)
-        _uiState.update { it.copy(detectedGatewayIp = link.gatewayIp) }
+        val gw = link.gatewayIp
+        _uiState.update { it.copy(detectedGatewayIp = gw) }
+
+        // Auto-adopt live Wi-Fi gateway when still on factory default 192.168.1.1 without a saved password
+        val curConfig = _uiState.value.config
+        if (!gw.isNullOrBlank() && curConfig.host == "192.168.1.1" && curConfig.password.isEmpty() && gw != "192.168.1.1") {
+            saveConnectionConfig(curConfig.copy(host = gw, port = 80, useHttps = false))
+        }
     }
 
     fun saveConnectionConfig(config: RouterConnectionConfig) {
@@ -81,7 +88,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
             credStore.saveConfig(config)
             _uiState.update {
                 it.copy(
-                    statusMessage = "Router credentials encrypted with Android Keystore and saved.",
+                    actionNote = "Router connection saved (${if (config.useHttps) "https" else "http"}://${config.host}:${config.port}).",
                     isError = false
                 )
             }
@@ -91,18 +98,31 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
     fun detectCompatibility(snapshot: NetworkSnapshot) {
         if (_uiState.value.isBusy) return
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, statusMessage = "Probing local router API...", isError = false) }
+            _uiState.update { it.copy(isBusy = true, actionNote = "Probing HTTP (80) and HTTPS (443)...", isError = false) }
+            val currentConfig = _uiState.value.config
             val report = client.detectCompatibility(
-                config = _uiState.value.config,
+                config = currentConfig,
                 wifiNetwork = snapshot.wifi.networkHandle
             )
+            // If fallback scheme succeeded, align stored scheme/port cleanly
+            if (report.isReachable && report.portalUrl != null) {
+                val detectedHttps = report.portalUrl.startsWith("https://")
+                if (detectedHttps != currentConfig.useHttps) {
+                    credStore.saveConfig(
+                        currentConfig.copy(
+                            useHttps = detectedHttps,
+                            port = if (detectedHttps) 443 else 80
+                        )
+                    )
+                }
+            }
             _uiState.update {
                 it.copy(
                     isBusy = false,
                     compatibility = report,
                     isAuthenticated = false,
                     sessionToken = null,
-                    statusMessage = report.summary,
+                    actionNote = null,
                     isError = !report.isReachable
                 )
             }
@@ -112,7 +132,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
     fun connectAndSync(snapshot: NetworkSnapshot) {
         if (_uiState.value.isBusy) return
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, statusMessage = "Authenticating with local router...", isError = false) }
+            _uiState.update { it.copy(isBusy = true, actionNote = "Authenticating with local router...", isError = false) }
             val sync = client.authenticateAndSyncOpenWrt(
                 config = _uiState.value.config,
                 wifiNetwork = snapshot.wifi.networkHandle
@@ -125,7 +145,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                     compatibility = sync.compatibility,
                     clients = sync.clients,
                     currentSqm = sync.currentSqm,
-                    statusMessage = sync.statusNote,
+                    actionNote = if (sync.statusNote != sync.compatibility.summary) sync.statusNote else null,
                     isError = !sync.authenticated
                 )
             }
@@ -138,7 +158,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         if (state.isBusy || !state.compatibility.supportsSqm) return
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, statusMessage = "Backing up & applying ${profile.title}...", isError = false) }
+            _uiState.update { it.copy(isBusy = true, actionNote = "Backing up & applying ${profile.title}...", isError = false) }
             val res = client.applyOpenWrtQosProfile(
                 config = state.config,
                 sessionToken = token,
@@ -151,7 +171,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(
                     isBusy = false,
-                    statusMessage = res.message,
+                    actionNote = res.message,
                     isError = !res.success
                 )
             }
@@ -175,7 +195,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
             uploadLimitKbps = uploadKbps
         )
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, statusMessage = "Updating device QoS for ${device.hostname}...", isError = false) }
+            _uiState.update { it.copy(isBusy = true, actionNote = "Updating device QoS for ${device.hostname}...", isError = false) }
             val res = client.applyDeviceBandwidthPolicy(
                 config = state.config,
                 sessionToken = token,
@@ -186,7 +206,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                 cur.copy(
                     isBusy = false,
                     clients = cur.clients.map { if (it.ipAddress == device.ipAddress) updatedDevice else it },
-                    statusMessage = res.message,
+                    actionNote = res.message,
                     isError = !res.success
                 )
             }
@@ -199,14 +219,14 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         if (state.isBusy || !state.compatibility.supportsSqm) return
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, statusMessage = "Saving router backup...", isError = false) }
+            _uiState.update { it.copy(isBusy = true, actionNote = "Saving router backup...", isError = false) }
             val res = client.backupCurrentSqmConfig(
                 config = state.config,
                 sessionToken = token,
                 label = "Manual SQM backup",
                 wifiNetwork = snapshot.wifi.networkHandle
             )
-            _uiState.update { it.copy(isBusy = false, statusMessage = res.message, isError = !res.success) }
+            _uiState.update { it.copy(isBusy = false, actionNote = res.message, isError = !res.success) }
         }
     }
 
@@ -216,14 +236,14 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         if (state.isBusy) return
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, statusMessage = "Rolling back router configuration...", isError = false) }
+            _uiState.update { it.copy(isBusy = true, actionNote = "Rolling back router configuration...", isError = false) }
             val res = client.rollbackFromBackup(
                 config = state.config,
                 sessionToken = token,
                 backupId = backupId,
                 wifiNetwork = snapshot.wifi.networkHandle
             )
-            _uiState.update { it.copy(isBusy = false, statusMessage = res.message, isError = !res.success) }
+            _uiState.update { it.copy(isBusy = false, actionNote = res.message, isError = !res.success) }
         }
     }
 

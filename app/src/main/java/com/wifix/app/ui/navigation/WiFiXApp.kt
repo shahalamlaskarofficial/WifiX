@@ -1,5 +1,10 @@
 package com.wifix.app.ui.navigation
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,12 +48,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.wifix.app.core.automation.OptimisationProfile
+import com.wifix.app.core.doctor.DoctorActionType
+import com.wifix.app.core.doctor.NetworkDoctorInput
 import com.wifix.app.data.db.DownloadConnectionPolicy
 import com.wifix.app.ui.bonding.BondingScreen
 import com.wifix.app.ui.bonding.BondingViewModel
@@ -62,6 +71,8 @@ import com.wifix.app.ui.components.WiFiXBackdrop
 import com.wifix.app.ui.dashboard.DashboardScreen
 import com.wifix.app.ui.dashboard.DashboardUiState
 import com.wifix.app.ui.dashboard.DashboardViewModel
+import com.wifix.app.ui.doctor.DoctorScreen
+import com.wifix.app.ui.doctor.DoctorViewModel
 import com.wifix.app.ui.downloads.DownloadsScreen
 import com.wifix.app.ui.downloads.DownloadsViewModel
 import com.wifix.app.ui.router.RouterScreen
@@ -87,16 +98,16 @@ enum class WiFiXDestination(
     WIFI_OPT("wifi_opt", "Wi-Fi Optimisation", "Wi-Fi", Icons.Rounded.Wifi, "Phase 6 Active"),
     BONDING("bonding", "Network Bonding", "Bonding", Icons.Rounded.Hub, "Phase 4 Active"),
     ROUTER("router", "Router Manager", "Router", Icons.Rounded.Router, "Phase 6 Active"),
-    AI_DOCTOR("ai_doctor", "AI Network Doctor", "Doctor", Icons.Rounded.AutoAwesome, "Scheduled for Phase 7"),
-    SETTINGS("settings", "Settings", "Settings", Icons.Rounded.Settings, "Phase 6 Active")
+    AI_DOCTOR("ai_doctor", "AI Network Doctor", "Doctor", Icons.Rounded.AutoAwesome, "Phase 7 Active"),
+    SETTINGS("settings", "Settings", "Settings", Icons.Rounded.Settings, "Phase 7 Active")
 }
 
 private val FloatingDockItems = listOf(
     WiFiXDestination.DASHBOARD,
     WiFiXDestination.SPEED_TEST,
     WiFiXDestination.DOWNLOADS,
-    WiFiXDestination.BROWSER,
-    WiFiXDestination.WIFI_OPT
+    WiFiXDestination.WIFI_OPT,
+    WiFiXDestination.AI_DOCTOR
 ).map { FloatingNavItem(route = it.route, label = it.shortLabel, icon = it.icon) }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -109,9 +120,11 @@ fun WiFiXApp(
     browserViewModel: BrowserViewModel,
     wifiOptViewModel: WifiOptViewModel,
     routerViewModel: RouterViewModel,
+    doctorViewModel: DoctorViewModel,
     onRequestPermissions: () -> Unit,
     onRequestStartBondingVpn: () -> Unit
 ) {
+    val context = LocalContext.current
     val navController = rememberNavController()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -125,6 +138,7 @@ fun WiFiXApp(
     val browserState by browserViewModel.uiState.collectAsStateWithLifecycle()
     val wifiOptState by wifiOptViewModel.uiState.collectAsStateWithLifecycle()
     val routerState by routerViewModel.uiState.collectAsStateWithLifecycle()
+    val doctorState by doctorViewModel.uiState.collectAsStateWithLifecycle()
 
     fun navigateTo(route: String) {
         navController.navigate(route) {
@@ -148,7 +162,7 @@ fun WiFiXApp(
                     modifier = Modifier.padding(horizontal = 20.dp)
                 )
                 Text(
-                    text = "Build 0.6.0 - Phase 6",
+                    text = "Build 0.7.0 - Phase 7",
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
                 )
@@ -343,6 +357,10 @@ fun WiFiXApp(
                                 onSaveConfig = { routerViewModel.saveConnectionConfig(it) },
                                 onDetectCompatibility = { routerViewModel.detectCompatibility(dashboardState.snapshot) },
                                 onConnectAndSync = { routerViewModel.connectAndSync(dashboardState.snapshot) },
+                                onOpenRouterPortal = { portalUrl ->
+                                    browserViewModel.openNewTab(isPrivate = false, initialUrl = portalUrl)
+                                    navigateTo(WiFiXDestination.BROWSER.route)
+                                },
                                 onApplyQosProfile = { routerViewModel.applyQosProfile(it, dashboardState.snapshot) },
                                 onApplyDevicePolicy = { dev, tier, dl, ul ->
                                     routerViewModel.applyDevicePolicy(dev, tier, dl, ul, dashboardState.snapshot)
@@ -353,15 +371,100 @@ fun WiFiXApp(
                             )
                         }
 
-                        composable(WiFiXDestination.SETTINGS.route) {
-                            SettingsScreen(
-                                state = dashboardState,
-                                onRequestPermissions = onRequestPermissions
+                        composable(WiFiXDestination.AI_DOCTOR.route) {
+                            DoctorScreen(
+                                state = doctorState,
+                                onSelectTab = { doctorViewModel.selectTab(it) },
+                                onRunDiagnosis = {
+                                    doctorViewModel.runFullDiagnosis { topApps ->
+                                        NetworkDoctorInput(
+                                            snapshot = dashboardState.snapshot,
+                                            latency = dashboardState.latency,
+                                            liveDownloadMbps = dashboardState.traffic.downloadMbps,
+                                            activeDownloadsCount = dashboardState.activeDownloadsCount,
+                                            ispPlan = speedTestState.ispPlan,
+                                            ispSummary = speedTestState.ispSummary,
+                                            latestSpeedTest = speedTestState.history.firstOrNull(),
+                                            wifiDiagnostics = wifiOptState.diagnostics,
+                                            activeBandCongestion = wifiOptState.activeBandReport,
+                                            dnsPrefs = wifiOptState.dnsPrefs,
+                                            bestBenchmarkedDns = wifiOptState.recommendedDns,
+                                            routerCompatibility = routerState.compatibility,
+                                            routerAuthenticated = routerState.isAuthenticated,
+                                            topAppUsage = topApps
+                                        )
+                                    }
+                                },
+                                onRequestActionApproval = { doctorViewModel.requestActionApproval(it) },
+                                onConfirmAction = { action ->
+                                    doctorViewModel.dismissActionApproval()
+                                    when (action.actionType) {
+                                        DoctorActionType.APPLY_GAMING_PROFILE -> {
+                                            doctorViewModel.activateProfile(OptimisationProfile.GAMING) { p ->
+                                                if (routerState.isAuthenticated && routerState.compatibility.supportsSqm && p.preferredRouterProfile != null) {
+                                                    routerViewModel.applyQosProfile(p.preferredRouterProfile, dashboardState.snapshot)
+                                                }
+                                            }
+                                        }
+                                        DoctorActionType.APPLY_DOWNLOAD_PROFILE -> {
+                                            doctorViewModel.activateProfile(OptimisationProfile.DOWNLOAD)
+                                        }
+                                        DoctorActionType.APPLY_BALANCED_PROFILE -> {
+                                            doctorViewModel.activateProfile(OptimisationProfile.BALANCED)
+                                        }
+                                        DoctorActionType.SELECT_FASTEST_DNS -> {
+                                            val best = wifiOptState.recommendedDns?.provider
+                                            if (best != null) {
+                                                wifiOptViewModel.selectPreferredDns(best)
+                                                if (best.dotHostname.isNotEmpty()) {
+                                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                    cm.setPrimaryClip(ClipData.newPlainText("WiFiX Private DNS", best.dotHostname))
+                                                }
+                                                doctorViewModel.setStatusMessage("Selected ${best.name} and copied Private DNS hostname.")
+                                            }
+                                        }
+                                        DoctorActionType.OPEN_PRIVATE_DNS_SETTINGS -> {
+                                            runCatching {
+                                                context.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                            }
+                                        }
+                                        DoctorActionType.APPLY_OPENWRT_GAMING_SQM -> {
+                                            action.routerQosProfile?.let { q ->
+                                                routerViewModel.applyQosProfile(q, dashboardState.snapshot)
+                                                doctorViewModel.setStatusMessage("Sent ${q.title} SQM update to OpenWrt with auto-backup.")
+                                            }
+                                        }
+                                        DoctorActionType.OPEN_ROUTER_PORTAL -> {
+                                            val url = routerState.compatibility.portalUrl ?: routerState.detectedGatewayIp?.let { "http://$it" }
+                                            if (url != null) {
+                                                browserViewModel.openNewTab(isPrivate = false, initialUrl = url)
+                                                navigateTo(WiFiXDestination.BROWSER.route)
+                                            }
+                                        }
+                                        DoctorActionType.RUN_SPEED_TEST -> navigateTo(WiFiXDestination.SPEED_TEST.route)
+                                        DoctorActionType.RUN_WIFI_SCAN -> navigateTo(WiFiXDestination.WIFI_OPT.route)
+                                        DoctorActionType.OPEN_BONDING_BENCHMARK -> navigateTo(WiFiXDestination.BONDING.route)
+                                    }
+                                },
+                                onDismissActionApproval = { doctorViewModel.dismissActionApproval() },
+                                onActivateProfile = { profile ->
+                                    doctorViewModel.activateProfile(profile) { p ->
+                                        if (routerState.isAuthenticated && routerState.compatibility.supportsSqm && p.preferredRouterProfile != null) {
+                                            routerViewModel.applyQosProfile(p.preferredRouterProfile, dashboardState.snapshot)
+                                        }
+                                    }
+                                },
+                                onUpdateAutomation = { doctorViewModel.updateAutomationConfig(it) },
+                                onRefreshAppUsage = { doctorViewModel.refreshAppUsage() }
                             )
                         }
 
-                        composable(WiFiXDestination.AI_DOCTOR.route) {
-                            UpcomingPhaseScreen(destination = WiFiXDestination.AI_DOCTOR)
+                        composable(WiFiXDestination.SETTINGS.route) {
+                            SettingsScreen(
+                                state = dashboardState,
+                                activeProfile = doctorState.automationConfig.activeProfile.displayName,
+                                onRequestPermissions = onRequestPermissions
+                            )
                         }
                     }
                 }
@@ -380,6 +483,7 @@ fun WiFiXApp(
 @Composable
 private fun SettingsScreen(
     state: DashboardUiState,
+    activeProfile: String,
     onRequestPermissions: () -> Unit
 ) {
     Column(
@@ -393,7 +497,7 @@ private fun SettingsScreen(
             Spacer(modifier = Modifier.height(10.dp))
             PermissionLine("Fine Location (Wi-Fi SSID / Channel Scan)", state.permissions.locationGranted)
             PermissionLine("Phone State (4G / 5G Detection)", state.permissions.phoneStateGranted)
-            PermissionLine("Notifications (Foreground Services)", state.permissions.notificationsGranted)
+            PermissionLine("Notifications (Services & Outage Alerts)", state.permissions.notificationsGranted)
             if (!state.permissions.allCoreGranted) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Button(onClick = onRequestPermissions) {
@@ -405,7 +509,7 @@ private fun SettingsScreen(
             Text(text = "Build & Architecture", style = MaterialTheme.typography.titleMedium)
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Phase 6 Active: 2.4/5/6 GHz Wi-Fi Channel Congestion Analyzer, Gateway vs ISP Diagnostics, Room Wi-Fi History, RFC 1035 Smart DNS Benchmarker, Mobile Data Comparison, and Authorized OpenWrt Router QoS/SQM Manager with Automatic Backup & Rollback.",
+                text = "Phase 7 Active ($activeProfile): AI Network Doctor with bottleneck isolation & user-approved actions, Smart Automation Profiles, WorkManager Scheduling & Outage Alerts, Per-App NetworkStatsManager Usage Monitor, and Upgraded Auto-Gateway Router Manager.",
                 style = MaterialTheme.typography.bodyMedium
             )
         }
@@ -431,26 +535,5 @@ private fun PermissionLine(label: String, granted: Boolean) {
             label = if (granted) "Granted" else "Missing",
             dotColor = if (granted) WiFiXColors.StatusGood else WiFiXColors.StatusWarn
         )
-    }
-}
-
-@Composable
-private fun UpcomingPhaseScreen(destination: WiFiXDestination) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.Center
-    ) {
-        GlassCard(modifier = Modifier.fillMaxWidth()) {
-            StatusPill(label = destination.phaseNote, dotColor = WiFiXColors.AccentViolet)
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(text = destination.label, style = MaterialTheme.typography.headlineSmall)
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "This module is intentionally unstubbed until its designated phase so no simulated controls or fake network actions exist.",
-                style = MaterialTheme.typography.bodyMedium
-            )
-        }
     }
 }
