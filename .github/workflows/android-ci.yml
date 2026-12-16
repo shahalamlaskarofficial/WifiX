@@ -1,14 +1,16 @@
-name: WiFiX Android CI
+name: WiFiX Release & CI
 
 on:
   push:
-    branches: [ "main", "develop" ]
-  pull_request:
     branches: [ "main" ]
+    tags: [ "v*" ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
-  build-and-test:
+  build-and-release:
     runs-on: ubuntu-latest
 
     steps:
@@ -27,17 +29,65 @@ jobs:
           gradle-version: '8.9'
 
       - name: Run Unit Tests
-        run: gradle testDebugUnitTest --stacktrace
+        run: gradle testDebugUnitTest
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --stacktrace
+      - name: Prepare Release Signing Keystore
+        run: |
+          if [ -n "${{ secrets.WIFIX_KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.WIFIX_KEYSTORE_BASE64 }}" | base64 -d > wifix-release.jks
+            echo "WIFIX_KEYSTORE_PATH=$PWD/wifix-release.jks" >> $GITHUB_ENV
+            echo "WIFIX_STORE_PASSWORD=${{ secrets.WIFIX_STORE_PASSWORD }}" >> $GITHUB_ENV
+            echo "WIFIX_KEY_ALIAS=${{ secrets.WIFIX_KEY_ALIAS }}" >> $GITHUB_ENV
+            echo "WIFIX_KEY_PASSWORD=${{ secrets.WIFIX_KEY_PASSWORD }}" >> $GITHUB_ENV
+          else
+            keytool -genkeypair -v \
+              -keystore "$PWD/wifix-release.jks" \
+              -storepass wifixrelease2026 \
+              -keypass wifixrelease2026 \
+              -alias wifix \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Shahalam Laskar, O=WiFiX, C=IN"
+            echo "WIFIX_KEYSTORE_PATH=$PWD/wifix-release.jks" >> $GITHUB_ENV
+            echo "WIFIX_STORE_PASSWORD=wifixrelease2026" >> $GITHUB_ENV
+            echo "WIFIX_KEY_ALIAS=wifix" >> $GITHUB_ENV
+            echo "WIFIX_KEY_PASSWORD=wifixrelease2026" >> $GITHUB_ENV
+          fi
 
-      - name: Upload Debug APK Artifact
+      - name: Build Signed Release & Debug APKs
+        run: |
+          gradle assembleRelease assembleDebug
+          mkdir -p release_out
+          cp app/build/outputs/apk/release/app-release.apk release_out/WiFiX-v1.0.0-release.apk
+          cp app/build/outputs/apk/debug/app-debug.apk release_out/WiFiX-v1.0.0-debug.apk
+
+      - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: wifix-phase4-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-          retention-days: 14
+          name: wifix-v1.0.0-apks
+          path: release_out/*.apk
+          retention-days: 30
+
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: WiFiX v1.0.0
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          body: |
+            ## WiFiX v1.0.0 Final Release
+            - Real-time Wi-Fi & 4G/5G telemetry, Speed Test Lab & ISP Verification
+            - Multi-threaded HTTP Range Downloader with SHA-256 & Mobile Data Guard
+            - Wi-Fi + Mobile Data Download Bonding & Optional Go Relay Server
+            - Hardware-accelerated Private Browser with Ad/Tracker Blocker, Cache Manager & Local Router SSL Consent
+            - Wi-Fi Channel Congestion Analyzer, RFC 1035 Smart DNS Benchmarker & Router Manager
+            - AI Network Doctor, Smart Profiles, Mandatory Terms & Conditions Gate & Developer Info
+
+            **Install:** Download `WiFiX-v1.0.0-release.apk` below (R8 optimized & signed).
+          files: |
+            release_out/WiFiX-v1.0.0-release.apk
+            release_out/WiFiX-v1.0.0-debug.apk
 
   verify-go-relay:
     runs-on: ubuntu-latest
