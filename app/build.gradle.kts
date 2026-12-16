@@ -13,10 +13,22 @@ android {
         applicationId = "com.wifix.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.7.0-phase7"
+        versionCode = 8
+        versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        create("release") {
+            val keystorePath = System.getenv("WIFIX_KEYSTORE_PATH")
+            if (!keystorePath.isNullOrBlank() && file(keystorePath).exists()) {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("WIFIX_STORE_PASSWORD")
+                keyAlias = System.getenv("WIFIX_KEY_ALIAS")
+                keyPassword = System.getenv("WIFIX_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
@@ -27,6 +39,10 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            val relSigning = signingConfigs.getByName("release")
+            if (relSigning.storeFile != null) {
+                signingConfig = relSigning
+            }
         }
         debug {
             applicationIdSuffix = ".debug"

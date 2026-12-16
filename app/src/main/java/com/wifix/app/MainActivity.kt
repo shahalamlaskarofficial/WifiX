@@ -17,6 +17,7 @@ import com.wifix.app.ui.doctor.DoctorViewModel
 import com.wifix.app.ui.downloads.DownloadsViewModel
 import com.wifix.app.ui.navigation.WiFiXApp
 import com.wifix.app.ui.router.RouterViewModel
+import com.wifix.app.ui.settings.SettingsViewModel
 import com.wifix.app.ui.speedtest.SpeedTestViewModel
 import com.wifix.app.ui.theme.WiFiXTheme
 import com.wifix.app.ui.wifi.WifiOptViewModel
@@ -31,6 +32,7 @@ class MainActivity : ComponentActivity() {
     private val wifiOptViewModel: WifiOptViewModel by viewModels()
     private val routerViewModel: RouterViewModel by viewModels()
     private val doctorViewModel: DoctorViewModel by viewModels()
+    private val settingsViewModel: SettingsViewModel by viewModels()
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -64,6 +66,7 @@ class MainActivity : ComponentActivity() {
                     wifiOptViewModel = wifiOptViewModel,
                     routerViewModel = routerViewModel,
                     doctorViewModel = doctorViewModel,
+                    settingsViewModel = settingsViewModel,
                     onRequestPermissions = {
                         permissionLauncher.launch(PermissionHelper.requiredRuntimePermissions())
                     },

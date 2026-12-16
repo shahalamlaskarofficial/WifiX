@@ -10,6 +10,8 @@ import com.wifix.app.core.browser.BrowserUtils
 import com.wifix.app.core.browser.InterceptedDownload
 import com.wifix.app.core.browser.MaintainedFilterSource
 import com.wifix.app.core.download.DownloadMath
+import com.wifix.app.core.network.NetworkMath
+import com.wifix.app.core.security.CacheManager
 import com.wifix.app.data.db.BrowserHistoryEntity
 import com.wifix.app.data.db.WiFiXDatabase
 import com.wifix.app.data.prefs.BrowserPrefsStore
@@ -46,6 +48,7 @@ data class BrowserUiState(
     val history: List<BrowserHistoryEntity> = emptyList(),
     val totalBlockedSession: Int = 0,
     val activeFilterRuleCount: Int = 0,
+    val browserCacheBytes: Long = 0L,
     val isUpdatingFilters: Boolean = false,
     val filterStatusMessage: String? = null,
     val pendingDownload: InterceptedDownload? = null,
@@ -59,6 +62,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val browserDao = WiFiXDatabase.getInstance(application).browserDao()
     private val prefsStore = BrowserPrefsStore(application)
+    private val cacheManager = CacheManager(application)
     val filterEngine = AdBlockFilterEngine.getInstance(application)
 
     private val initialTab = BrowserTabState(
@@ -93,6 +97,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
         }
+        refreshCacheSize()
+    }
+
+    fun refreshCacheSize() {
+        viewModelScope.launch {
+            val info = cacheManager.inspectCaches()
+            _uiState.update { it.copy(browserCacheBytes = info.webViewCacheBytes) }
+        }
     }
 
     fun navigateActiveTab(rawInput: String) {
@@ -123,7 +135,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun openNewTab(isPrivate: Boolean, initialUrl: String? = null) {
         val home = initialUrl ?: _uiState.value.settings.searchEngine.homeUrl
         val tab = BrowserTabState(
-            title = if (isPrivate) "Private Tab" else _uiState.value.settings.searchEngine.displayName,
+            title = if (isPrivate) "Private Tab" else (BrowserUtils.extractHost(home) ?: _uiState.value.settings.searchEngine.displayName),
             url = home,
             isPrivate = isPrivate,
             isSecureHttps = BrowserUtils.isSecureHttps(home),
@@ -151,6 +163,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         if (closingTab.isPrivate && remainingPrivateCount == 0) {
             clearCookiesAndSiteStorage()
+            clearBrowserCache()
         }
 
         if (remaining.isEmpty()) {
@@ -193,6 +206,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun onProgressChanged(tabId: String, progress: Int, title: String?, canGoBack: Boolean, canGoForward: Boolean) {
+        val existing = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
+        // Avoid noisy recompositions for tiny 1-2% increments during fast page loads
+        val significantProgress = progress == 100 || kotlin.math.abs(progress - existing.progress) >= 12
+        val titleChanged = !title.isNullOrBlank() && title != existing.title
+        val navChanged = canGoBack != existing.canGoBack || canGoForward != existing.canGoForward
+        if (!significantProgress && !titleChanged && !navChanged) return
+
         _uiState.update { state ->
             state.copy(
                 tabs = state.tabs.map { tab ->
@@ -216,13 +236,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         title: String?,
         loadDurationMs: Long?,
         canGoBack: Boolean,
-        canGoForward: Boolean
+        canGoForward: Boolean,
+        blockedOnPage: Int
     ) {
         val currentTab = _uiState.value.tabs.firstOrNull { it.id == tabId }
         val cleanTitle = title?.takeIf { it.isNotBlank() } ?: BrowserUtils.extractHost(url) ?: url
+        val deltaBlocked = (blockedOnPage - (currentTab?.blockedCount ?: 0)).coerceAtLeast(0)
 
         _uiState.update { state ->
             state.copy(
+                totalBlockedSession = state.totalBlockedSession + deltaBlocked,
                 tabs = state.tabs.map { tab ->
                     if (tab.id == tabId) {
                         tab.copy(
@@ -231,6 +254,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             isLoading = false,
                             progress = 100,
                             isSecureHttps = BrowserUtils.isSecureHttps(url),
+                            blockedCount = blockedOnPage,
                             lastLoadDurationMs = loadDurationMs,
                             canGoBack = canGoBack,
                             canGoForward = canGoForward
@@ -240,7 +264,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             )
         }
 
-        // Persist browsing history only for non-private tabs when history saving is enabled
         val settings = _uiState.value.settings
         if (currentTab != null && !currentTab.isPrivate && settings.saveHistory && url.startsWith("https://")) {
             viewModelScope.launch {
@@ -255,18 +278,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun onTrackerBlocked(tabId: String) {
+    fun flushTrackerCount(tabId: String, blockedOnPage: Int) {
+        val currentTab = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
+        val delta = (blockedOnPage - currentTab.blockedCount).coerceAtLeast(0)
+        if (delta == 0) return
         _uiState.update { state ->
             state.copy(
-                totalBlockedSession = state.totalBlockedSession + 1,
+                totalBlockedSession = state.totalBlockedSession + delta,
                 tabs = state.tabs.map { tab ->
-                    if (tab.id == tabId) tab.copy(blockedCount = tab.blockedCount + 1) else tab
+                    if (tab.id == tabId) tab.copy(blockedCount = blockedOnPage) else tab
                 }
             )
         }
     }
 
-    fun onSslErrorBlocked(tabId: String, failingHost: String) {
+    fun onSslErrorBlocked(tabId: String, failingHost: String, isLocalLan: Boolean) {
         _uiState.update { state ->
             state.copy(
                 tabs = state.tabs.map { tab ->
@@ -275,10 +301,30 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             isLoading = false,
                             isSecureHttps = false,
                             sslWarningHost = failingHost,
-                            securityNotice = "TLS certificate verification failed for $failingHost. Connection blocked for safety."
+                            securityNotice = if (isLocalLan) {
+                                "Local router ($failingHost) uses a self-signed certificate. Connection was cancelled."
+                            } else {
+                                "TLS certificate verification failed for $failingHost. Connection blocked for safety."
+                            }
                         )
                     } else tab
                 }
+            )
+        }
+    }
+
+    fun onLocalRouterSslApproved(tabId: String, host: String) {
+        _uiState.update { state ->
+            state.copy(
+                tabs = state.tabs.map { tab ->
+                    if (tab.id == tabId) {
+                        tab.copy(
+                            sslWarningHost = null,
+                            securityNotice = null
+                        )
+                    } else tab
+                },
+                toastMessage = "Approved local router self-signed certificate for $host (this session only)."
             )
         }
     }
@@ -290,7 +336,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     if (tab.id == tabId) {
                         tab.copy(
                             isLoading = false,
-                            securityNotice = "Blocked insecure HTTP navigation ($blockedUrl) under HTTPS-Only policy."
+                            securityNotice = "Upgraded insecure HTTP navigation ($blockedUrl) under HTTPS-Only policy."
                         )
                     } else tab
                 }
@@ -359,6 +405,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             browserDao.clearAll()
             _uiState.update { it.copy(toastMessage = "Browsing history cleared.") }
+        }
+    }
+
+    fun clearBrowserCache() {
+        viewModelScope.launch {
+            val freed = cacheManager.clearBrowserCache()
+            val updated = cacheManager.inspectCaches()
+            _uiState.update {
+                it.copy(
+                    browserCacheBytes = updated.webViewCacheBytes,
+                    toastMessage = "Browser cache cleared (${NetworkMath.formatByteSize(freed)} freed)."
+                )
+            }
         }
     }
 

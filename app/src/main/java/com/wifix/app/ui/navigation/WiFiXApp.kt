@@ -5,16 +5,11 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Dashboard
@@ -26,7 +21,6 @@ import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Wifi
-import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -55,6 +49,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.wifix.app.BuildConfig
 import com.wifix.app.core.automation.OptimisationProfile
 import com.wifix.app.core.doctor.DoctorActionType
 import com.wifix.app.core.doctor.NetworkDoctorInput
@@ -65,11 +60,8 @@ import com.wifix.app.ui.browser.BrowserScreen
 import com.wifix.app.ui.browser.BrowserViewModel
 import com.wifix.app.ui.components.FloatingGlassNavBar
 import com.wifix.app.ui.components.FloatingNavItem
-import com.wifix.app.ui.components.GlassCard
-import com.wifix.app.ui.components.StatusPill
 import com.wifix.app.ui.components.WiFiXBackdrop
 import com.wifix.app.ui.dashboard.DashboardScreen
-import com.wifix.app.ui.dashboard.DashboardUiState
 import com.wifix.app.ui.dashboard.DashboardViewModel
 import com.wifix.app.ui.doctor.DoctorScreen
 import com.wifix.app.ui.doctor.DoctorViewModel
@@ -77,6 +69,8 @@ import com.wifix.app.ui.downloads.DownloadsScreen
 import com.wifix.app.ui.downloads.DownloadsViewModel
 import com.wifix.app.ui.router.RouterScreen
 import com.wifix.app.ui.router.RouterViewModel
+import com.wifix.app.ui.settings.SettingsScreen
+import com.wifix.app.ui.settings.SettingsViewModel
 import com.wifix.app.ui.speedtest.SpeedTestScreen
 import com.wifix.app.ui.speedtest.SpeedTestViewModel
 import com.wifix.app.ui.theme.WiFiXColors
@@ -88,18 +82,17 @@ enum class WiFiXDestination(
     val route: String,
     val label: String,
     val shortLabel: String,
-    val icon: ImageVector,
-    val phaseNote: String
+    val icon: ImageVector
 ) {
-    DASHBOARD("dashboard", "Home Dashboard", "Home", Icons.Rounded.Dashboard, "Phase 1 Active"),
-    SPEED_TEST("speed_test", "Speed Test", "Speed", Icons.Rounded.Speed, "Phase 2 Active"),
-    DOWNLOADS("downloads", "Downloads", "Downloads", Icons.Rounded.Download, "Phase 3 Active"),
-    BROWSER("browser", "Private Browser", "Browser", Icons.Rounded.Public, "Phase 5 Active"),
-    WIFI_OPT("wifi_opt", "Wi-Fi Optimisation", "Wi-Fi", Icons.Rounded.Wifi, "Phase 6 Active"),
-    BONDING("bonding", "Network Bonding", "Bonding", Icons.Rounded.Hub, "Phase 4 Active"),
-    ROUTER("router", "Router Manager", "Router", Icons.Rounded.Router, "Phase 6 Active"),
-    AI_DOCTOR("ai_doctor", "AI Network Doctor", "Doctor", Icons.Rounded.AutoAwesome, "Phase 7 Active"),
-    SETTINGS("settings", "Settings", "Settings", Icons.Rounded.Settings, "Phase 7 Active")
+    DASHBOARD("dashboard", "Home Dashboard", "Home", Icons.Rounded.Dashboard),
+    SPEED_TEST("speed_test", "Speed Test", "Speed", Icons.Rounded.Speed),
+    DOWNLOADS("downloads", "Downloads", "Downloads", Icons.Rounded.Download),
+    BROWSER("browser", "Private Browser", "Browser", Icons.Rounded.Public),
+    WIFI_OPT("wifi_opt", "Wi-Fi Optimisation", "Wi-Fi", Icons.Rounded.Wifi),
+    BONDING("bonding", "Network Bonding", "Bonding", Icons.Rounded.Hub),
+    ROUTER("router", "Router Manager", "Router", Icons.Rounded.Router),
+    AI_DOCTOR("ai_doctor", "AI Network Doctor", "Doctor", Icons.Rounded.AutoAwesome),
+    SETTINGS("settings", "Settings", "Settings", Icons.Rounded.Settings)
 }
 
 private val FloatingDockItems = listOf(
@@ -121,6 +114,7 @@ fun WiFiXApp(
     wifiOptViewModel: WifiOptViewModel,
     routerViewModel: RouterViewModel,
     doctorViewModel: DoctorViewModel,
+    settingsViewModel: SettingsViewModel,
     onRequestPermissions: () -> Unit,
     onRequestStartBondingVpn: () -> Unit
 ) {
@@ -130,15 +124,6 @@ fun WiFiXApp(
     val scope = rememberCoroutineScope()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: WiFiXDestination.DASHBOARD.route
-
-    val dashboardState by dashboardViewModel.uiState.collectAsStateWithLifecycle()
-    val speedTestState by speedTestViewModel.uiState.collectAsStateWithLifecycle()
-    val downloadsState by downloadsViewModel.uiState.collectAsStateWithLifecycle()
-    val bondingState by bondingViewModel.uiState.collectAsStateWithLifecycle()
-    val browserState by browserViewModel.uiState.collectAsStateWithLifecycle()
-    val wifiOptState by wifiOptViewModel.uiState.collectAsStateWithLifecycle()
-    val routerState by routerViewModel.uiState.collectAsStateWithLifecycle()
-    val doctorState by doctorViewModel.uiState.collectAsStateWithLifecycle()
 
     fun navigateTo(route: String) {
         navController.navigate(route) {
@@ -162,7 +147,7 @@ fun WiFiXApp(
                     modifier = Modifier.padding(horizontal = 20.dp)
                 )
                 Text(
-                    text = "Build 0.7.0 - Phase 7",
+                    text = "Release v${BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
                 )
@@ -217,12 +202,14 @@ fun WiFiXApp(
                         )
                     }
                 ) { innerPadding ->
+                    // Each composable collects ONLY the state it needs — stops 1Hz traffic recompositions from lagging Browser/Router/Settings
                     NavHost(
                         navController = navController,
                         startDestination = WiFiXDestination.DASHBOARD.route,
                         modifier = Modifier.padding(top = innerPadding.calculateTopPadding())
                     ) {
                         composable(WiFiXDestination.DASHBOARD.route) {
+                            val dashboardState by dashboardViewModel.uiState.collectAsStateWithLifecycle()
                             DashboardScreen(
                                 state = dashboardState,
                                 onRunLatencyProbe = { dashboardViewModel.runLatencyProbe() },
@@ -231,13 +218,15 @@ fun WiFiXApp(
                         }
 
                         composable(WiFiXDestination.SPEED_TEST.route) {
+                            val speedTestState by speedTestViewModel.uiState.collectAsStateWithLifecycle()
+                            val dashboardState by dashboardViewModel.uiState.collectAsStateWithLifecycle()
                             SpeedTestScreen(
                                 state = speedTestState,
                                 networkSnapshot = dashboardState.snapshot,
                                 onSelectServer = { speedTestViewModel.selectBuiltInServer(it) },
                                 onSelectCustomServer = { speedTestViewModel.enableCustomServer() },
                                 onUpdateCustomUrl = { speedTestViewModel.updateCustomUrl(it) },
-                                onStartTest = { speedTestViewModel.startTest(dashboardState.snapshot) },
+                                onStartTest = { speedTestViewModel.startTest(dashboardViewModel.uiState.value.snapshot) },
                                 onStopTest = { speedTestViewModel.stopTest() },
                                 onSaveIspPlan = { name, dl, ul -> speedTestViewModel.saveIspPlan(name, dl, ul) },
                                 onClearHistory = { speedTestViewModel.clearHistory() },
@@ -247,6 +236,7 @@ fun WiFiXApp(
                         }
 
                         composable(WiFiXDestination.DOWNLOADS.route) {
+                            val downloadsState by downloadsViewModel.uiState.collectAsStateWithLifecycle()
                             DownloadsScreen(
                                 state = downloadsState,
                                 downloadFolderPath = downloadsViewModel.currentDownloadFolderPath(),
@@ -265,9 +255,10 @@ fun WiFiXApp(
                         }
 
                         composable(WiFiXDestination.BROWSER.route) {
+                            val browserState by browserViewModel.uiState.collectAsStateWithLifecycle()
                             BrowserScreen(
                                 state = browserState,
-                                dashboardState = dashboardState,
+                                dashboardStateFlow = dashboardViewModel.uiState,
                                 filterEngine = browserViewModel.filterEngine,
                                 onNavigate = { browserViewModel.navigateActiveTab(it) },
                                 onOpenNewTab = { isPriv, url -> browserViewModel.openNewTab(isPriv, url) },
@@ -277,11 +268,18 @@ fun WiFiXApp(
                                 onProgressChanged = { tabId, p, t, back, fwd ->
                                     browserViewModel.onProgressChanged(tabId, p, t, back, fwd)
                                 },
-                                onPageFinished = { tabId, url, title, dur, back, fwd ->
-                                    browserViewModel.onPageFinished(tabId, url, title, dur, back, fwd)
+                                onPageFinished = { tabId, url, title, dur, back, fwd, blocked ->
+                                    browserViewModel.onPageFinished(tabId, url, title, dur, back, fwd, blocked)
                                 },
-                                onTrackerBlocked = { browserViewModel.onTrackerBlocked(it) },
-                                onSslErrorBlocked = { tabId, host -> browserViewModel.onSslErrorBlocked(tabId, host) },
+                                onFlushTrackerCount = { tabId, count ->
+                                    browserViewModel.flushTrackerCount(tabId, count)
+                                },
+                                onSslErrorBlocked = { tabId, host, isLan ->
+                                    browserViewModel.onSslErrorBlocked(tabId, host, isLan)
+                                },
+                                onLocalRouterSslApproved = { tabId, host ->
+                                    browserViewModel.onLocalRouterSslApproved(tabId, host)
+                                },
                                 onCleartextBlocked = { tabId, url -> browserViewModel.onCleartextBlocked(tabId, url) },
                                 onDownloadDetected = { url, disp, mime, len, tab ->
                                     browserViewModel.onDownloadDetected(url, disp, mime, len, tab)
@@ -302,29 +300,35 @@ fun WiFiXApp(
                                 onUpdateFilterList = { browserViewModel.updateFilterList(it) },
                                 onDeleteHistoryItem = { browserViewModel.deleteHistoryItem(it) },
                                 onClearHistory = { browserViewModel.clearHistory() },
+                                onClearCache = { browserViewModel.clearBrowserCache() },
+                                onRefreshCacheSize = { browserViewModel.refreshCacheSize() },
                                 onClearCookies = { browserViewModel.clearCookiesAndSiteStorage() },
                                 onClearToast = { browserViewModel.clearToast() }
                             )
                         }
 
                         composable(WiFiXDestination.WIFI_OPT.route) {
+                            val wifiOptState by wifiOptViewModel.uiState.collectAsStateWithLifecycle()
+                            val dashboardState by dashboardViewModel.uiState.collectAsStateWithLifecycle()
+                            val downloadsState by downloadsViewModel.uiState.collectAsStateWithLifecycle()
                             WifiOptScreen(
                                 state = wifiOptState,
                                 networkSnapshot = dashboardState.snapshot,
                                 mobileBytesTracked = downloadsState.settings.totalMobileBytesTracked,
                                 onSelectTab = { wifiOptViewModel.selectTab(it) },
                                 onSelectBand = { wifiOptViewModel.selectBand(it) },
-                                onRefreshLink = { wifiOptViewModel.refreshRouterLink(dashboardState.snapshot) },
-                                onScanWifi = { wifiOptViewModel.refreshWifiScan(true, dashboardState.snapshot) },
-                                onRunDiagnostics = { wifiOptViewModel.runWifiDiagnostics(dashboardState.snapshot) },
+                                onRefreshLink = { wifiOptViewModel.refreshRouterLink(dashboardViewModel.uiState.value.snapshot) },
+                                onScanWifi = { wifiOptViewModel.refreshWifiScan(true, dashboardViewModel.uiState.value.snapshot) },
+                                onRunDiagnostics = { wifiOptViewModel.runWifiDiagnostics(dashboardViewModel.uiState.value.snapshot) },
                                 onClearWifiHistory = { wifiOptViewModel.clearWifiHistory() },
-                                onRunDnsBenchmark = { wifiOptViewModel.runDnsBenchmark(dashboardState.snapshot) },
+                                onRunDnsBenchmark = { wifiOptViewModel.runDnsBenchmark(dashboardViewModel.uiState.value.snapshot) },
                                 onSelectDnsProvider = { wifiOptViewModel.selectPreferredDns(it) },
                                 onOpenRouterManager = { navigateTo(WiFiXDestination.ROUTER.route) }
                             )
                         }
 
                         composable(WiFiXDestination.BONDING.route) {
+                            val bondingState by bondingViewModel.uiState.collectAsStateWithLifecycle()
                             BondingScreen(
                                 state = bondingState,
                                 onToggleDualPathLease = { bondingViewModel.toggleDualPathLease(it) },
@@ -350,47 +354,54 @@ fun WiFiXApp(
                         }
 
                         composable(WiFiXDestination.ROUTER.route) {
+                            val routerState by routerViewModel.uiState.collectAsStateWithLifecycle()
+                            val dashboardState by dashboardViewModel.uiState.collectAsStateWithLifecycle()
                             RouterScreen(
                                 state = routerState,
                                 networkSnapshot = dashboardState.snapshot,
-                                onRefreshGateway = { routerViewModel.refreshGatewayDetection(dashboardState.snapshot) },
+                                onRefreshGateway = { routerViewModel.refreshGatewayDetection(dashboardViewModel.uiState.value.snapshot) },
                                 onSaveConfig = { routerViewModel.saveConnectionConfig(it) },
-                                onDetectCompatibility = { routerViewModel.detectCompatibility(dashboardState.snapshot) },
-                                onConnectAndSync = { routerViewModel.connectAndSync(dashboardState.snapshot) },
+                                onDetectCompatibility = { routerViewModel.detectCompatibility(dashboardViewModel.uiState.value.snapshot) },
+                                onConnectAndSync = { routerViewModel.connectAndSync(dashboardViewModel.uiState.value.snapshot) },
                                 onOpenRouterPortal = { portalUrl ->
                                     browserViewModel.openNewTab(isPrivate = false, initialUrl = portalUrl)
                                     navigateTo(WiFiXDestination.BROWSER.route)
                                 },
-                                onApplyQosProfile = { routerViewModel.applyQosProfile(it, dashboardState.snapshot) },
+                                onApplyQosProfile = { routerViewModel.applyQosProfile(it, dashboardViewModel.uiState.value.snapshot) },
                                 onApplyDevicePolicy = { dev, tier, dl, ul ->
-                                    routerViewModel.applyDevicePolicy(dev, tier, dl, ul, dashboardState.snapshot)
+                                    routerViewModel.applyDevicePolicy(dev, tier, dl, ul, dashboardViewModel.uiState.value.snapshot)
                                 },
-                                onCreateBackup = { routerViewModel.createManualBackup(dashboardState.snapshot) },
-                                onRollbackBackup = { routerViewModel.rollbackBackup(it, dashboardState.snapshot) },
+                                onCreateBackup = { routerViewModel.createManualBackup(dashboardViewModel.uiState.value.snapshot) },
+                                onRollbackBackup = { routerViewModel.rollbackBackup(it, dashboardViewModel.uiState.value.snapshot) },
                                 onDeleteBackup = { routerViewModel.deleteBackup(it) }
                             )
                         }
 
                         composable(WiFiXDestination.AI_DOCTOR.route) {
+                            val doctorState by doctorViewModel.uiState.collectAsStateWithLifecycle()
                             DoctorScreen(
                                 state = doctorState,
                                 onSelectTab = { doctorViewModel.selectTab(it) },
                                 onRunDiagnosis = {
                                     doctorViewModel.runFullDiagnosis { topApps ->
+                                        val dState = dashboardViewModel.uiState.value
+                                        val sState = speedTestViewModel.uiState.value
+                                        val wState = wifiOptViewModel.uiState.value
+                                        val rState = routerViewModel.uiState.value
                                         NetworkDoctorInput(
-                                            snapshot = dashboardState.snapshot,
-                                            latency = dashboardState.latency,
-                                            liveDownloadMbps = dashboardState.traffic.downloadMbps,
-                                            activeDownloadsCount = dashboardState.activeDownloadsCount,
-                                            ispPlan = speedTestState.ispPlan,
-                                            ispSummary = speedTestState.ispSummary,
-                                            latestSpeedTest = speedTestState.history.firstOrNull(),
-                                            wifiDiagnostics = wifiOptState.diagnostics,
-                                            activeBandCongestion = wifiOptState.activeBandReport,
-                                            dnsPrefs = wifiOptState.dnsPrefs,
-                                            bestBenchmarkedDns = wifiOptState.recommendedDns,
-                                            routerCompatibility = routerState.compatibility,
-                                            routerAuthenticated = routerState.isAuthenticated,
+                                            snapshot = dState.snapshot,
+                                            latency = dState.latency,
+                                            liveDownloadMbps = dState.traffic.downloadMbps,
+                                            activeDownloadsCount = dState.activeDownloadsCount,
+                                            ispPlan = sState.ispPlan,
+                                            ispSummary = sState.ispSummary,
+                                            latestSpeedTest = sState.history.firstOrNull(),
+                                            wifiDiagnostics = wState.diagnostics,
+                                            activeBandCongestion = wState.activeBandReport,
+                                            dnsPrefs = wState.dnsPrefs,
+                                            bestBenchmarkedDns = wState.recommendedDns,
+                                            routerCompatibility = rState.compatibility,
+                                            routerAuthenticated = rState.isAuthenticated,
                                             topAppUsage = topApps
                                         )
                                     }
@@ -398,11 +409,13 @@ fun WiFiXApp(
                                 onRequestActionApproval = { doctorViewModel.requestActionApproval(it) },
                                 onConfirmAction = { action ->
                                     doctorViewModel.dismissActionApproval()
+                                    val rState = routerViewModel.uiState.value
+                                    val dSnap = dashboardViewModel.uiState.value.snapshot
                                     when (action.actionType) {
                                         DoctorActionType.APPLY_GAMING_PROFILE -> {
                                             doctorViewModel.activateProfile(OptimisationProfile.GAMING) { p ->
-                                                if (routerState.isAuthenticated && routerState.compatibility.supportsSqm && p.preferredRouterProfile != null) {
-                                                    routerViewModel.applyQosProfile(p.preferredRouterProfile, dashboardState.snapshot)
+                                                if (rState.isAuthenticated && rState.compatibility.supportsSqm && p.preferredRouterProfile != null) {
+                                                    routerViewModel.applyQosProfile(p.preferredRouterProfile, dSnap)
                                                 }
                                             }
                                         }
@@ -413,7 +426,7 @@ fun WiFiXApp(
                                             doctorViewModel.activateProfile(OptimisationProfile.BALANCED)
                                         }
                                         DoctorActionType.SELECT_FASTEST_DNS -> {
-                                            val best = wifiOptState.recommendedDns?.provider
+                                            val best = wifiOptViewModel.uiState.value.recommendedDns?.provider
                                             if (best != null) {
                                                 wifiOptViewModel.selectPreferredDns(best)
                                                 if (best.dotHostname.isNotEmpty()) {
@@ -430,12 +443,12 @@ fun WiFiXApp(
                                         }
                                         DoctorActionType.APPLY_OPENWRT_GAMING_SQM -> {
                                             action.routerQosProfile?.let { q ->
-                                                routerViewModel.applyQosProfile(q, dashboardState.snapshot)
+                                                routerViewModel.applyQosProfile(q, dSnap)
                                                 doctorViewModel.setStatusMessage("Sent ${q.title} SQM update to OpenWrt with auto-backup.")
                                             }
                                         }
                                         DoctorActionType.OPEN_ROUTER_PORTAL -> {
-                                            val url = routerState.compatibility.portalUrl ?: routerState.detectedGatewayIp?.let { "http://$it" }
+                                            val url = rState.compatibility.portalUrl ?: rState.detectedGatewayIp?.let { "http://$it" }
                                             if (url != null) {
                                                 browserViewModel.openNewTab(isPrivate = false, initialUrl = url)
                                                 navigateTo(WiFiXDestination.BROWSER.route)
@@ -448,9 +461,11 @@ fun WiFiXApp(
                                 },
                                 onDismissActionApproval = { doctorViewModel.dismissActionApproval() },
                                 onActivateProfile = { profile ->
+                                    val rState = routerViewModel.uiState.value
+                                    val dSnap = dashboardViewModel.uiState.value.snapshot
                                     doctorViewModel.activateProfile(profile) { p ->
-                                        if (routerState.isAuthenticated && routerState.compatibility.supportsSqm && p.preferredRouterProfile != null) {
-                                            routerViewModel.applyQosProfile(p.preferredRouterProfile, dashboardState.snapshot)
+                                        if (rState.isAuthenticated && rState.compatibility.supportsSqm && p.preferredRouterProfile != null) {
+                                            routerViewModel.applyQosProfile(p.preferredRouterProfile, dSnap)
                                         }
                                     }
                                 },
@@ -460,10 +475,18 @@ fun WiFiXApp(
                         }
 
                         composable(WiFiXDestination.SETTINGS.route) {
+                            val dashboardState by dashboardViewModel.uiState.collectAsStateWithLifecycle()
+                            val settingsState by settingsViewModel.uiState.collectAsStateWithLifecycle()
+                            val doctorState by doctorViewModel.uiState.collectAsStateWithLifecycle()
                             SettingsScreen(
-                                state = dashboardState,
+                                dashboardState = dashboardState,
+                                settingsState = settingsState,
                                 activeProfile = doctorState.automationConfig.activeProfile.displayName,
-                                onRequestPermissions = onRequestPermissions
+                                onRequestPermissions = onRequestPermissions,
+                                onRefreshCaches = { settingsViewModel.refreshCaches() },
+                                onClearBrowserCache = { settingsViewModel.clearBrowserCache() },
+                                onClearAllCaches = { settingsViewModel.clearAllAppCaches() },
+                                onWipeAllSensitiveData = { settingsViewModel.wipeSensitiveCredentialsAndBrowserData() }
                             )
                         }
                     }
@@ -477,63 +500,5 @@ fun WiFiXApp(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun SettingsScreen(
-    state: DashboardUiState,
-    activeProfile: String,
-    onRequestPermissions: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        GlassCard(modifier = Modifier.fillMaxWidth()) {
-            Text(text = "Permission Diagnostics", style = MaterialTheme.typography.titleMedium)
-            Spacer(modifier = Modifier.height(10.dp))
-            PermissionLine("Fine Location (Wi-Fi SSID / Channel Scan)", state.permissions.locationGranted)
-            PermissionLine("Phone State (4G / 5G Detection)", state.permissions.phoneStateGranted)
-            PermissionLine("Notifications (Services & Outage Alerts)", state.permissions.notificationsGranted)
-            if (!state.permissions.allCoreGranted) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Button(onClick = onRequestPermissions) {
-                    Text("Request Missing Permissions")
-                }
-            }
-        }
-        GlassCard(modifier = Modifier.fillMaxWidth()) {
-            Text(text = "Build & Architecture", style = MaterialTheme.typography.titleMedium)
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "Phase 7 Active ($activeProfile): AI Network Doctor with bottleneck isolation & user-approved actions, Smart Automation Profiles, WorkManager Scheduling & Outage Alerts, Per-App NetworkStatsManager Usage Monitor, and Upgraded Auto-Gateway Router Manager.",
-                style = MaterialTheme.typography.bodyMedium
-            )
-        }
-    }
-}
-
-@Composable
-private fun PermissionLine(label: String, granted: Boolean) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.weight(1f)
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        StatusPill(
-            label = if (granted) "Granted" else "Missing",
-            dotColor = if (granted) WiFiXColors.StatusGood else WiFiXColors.StatusWarn
-        )
     }
 }

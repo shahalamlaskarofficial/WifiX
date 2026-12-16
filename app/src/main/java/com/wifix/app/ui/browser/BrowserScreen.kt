@@ -3,6 +3,9 @@ package com.wifix.app.ui.browser
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.net.http.SslError
+import android.os.Handler
+import android.os.Looper
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.SslErrorHandler
@@ -66,6 +69,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -84,28 +88,98 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wifix.app.core.browser.AdBlockFilterEngine
 import com.wifix.app.core.browser.BrowserUtils
 import com.wifix.app.core.browser.InterceptedDownload
 import com.wifix.app.core.browser.MaintainedFilterSource
 import com.wifix.app.core.browser.MaintainedFilterSources
 import com.wifix.app.core.network.NetworkMath
+import com.wifix.app.core.router.RouterProtocolUtils
 import com.wifix.app.data.db.BrowserHistoryEntity
 import com.wifix.app.data.db.DownloadConnectionPolicy
 import com.wifix.app.data.prefs.BrowserSearchEngine
 import com.wifix.app.data.prefs.BrowserSettings
 import com.wifix.app.ui.dashboard.DashboardUiState
 import com.wifix.app.ui.theme.WiFiXColors
+import kotlinx.coroutines.flow.StateFlow
 import java.io.ByteArrayInputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+
+private data class LocalRouterSslPrompt(
+    val tabId: String,
+    val host: String,
+    val issuer: String,
+    val handler: SslErrorHandler
+)
+
+/**
+ * Isolated telemetry strip so 1-second traffic updates ONLY recompose this tiny Text row
+ * and NEVER trigger a recomposition of the WebView, omnibox, or tab list.
+ */
+@Composable
+private fun BrowserTelemetryStrip(
+    dashboardStateFlow: StateFlow<DashboardUiState>,
+    lastLoadDurationMs: Long?,
+    adBlockEnabled: Boolean,
+    blockedCount: Int,
+    onOpenSettings: () -> Unit
+) {
+    val dash by dashboardStateFlow.collectAsStateWithLifecycle()
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.White.copy(alpha = 0.05f))
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        val transport = dash.snapshot.activeTransport.displayLabel
+        val liveMbps = dash.traffic.downloadMbps
+        val pingText = dash.latency.averageRttMs?.let { String.format(Locale.US, "%.0fms", it) } ?: "--"
+        val loadText = lastLoadDurationMs?.let { " | ${it}ms" } ?: ""
+        Text(
+            text = "$transport | ${String.format(Locale.US, "%.1f", liveMbps)} Mbps | $pingText$loadText",
+            color = WiFiXColors.TextSecondary,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.clickable(onClick = onOpenSettings)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Shield,
+                contentDescription = null,
+                tint = if (adBlockEnabled) WiFiXColors.StatusGood else WiFiXColors.TextMuted,
+                modifier = Modifier.size(13.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = if (adBlockEnabled) "$blockedCount blocked" else "Shield Off",
+                color = if (adBlockEnabled) WiFiXColors.StatusGood else WiFiXColors.TextMuted,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
+        }
+    }
+}
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun BrowserScreen(
     state: BrowserUiState,
-    dashboardState: DashboardUiState,
+    dashboardStateFlow: StateFlow<DashboardUiState>,
     filterEngine: AdBlockFilterEngine,
     onNavigate: (String) -> Unit,
     onOpenNewTab: (isPrivate: Boolean, initialUrl: String?) -> Unit,
@@ -113,9 +187,10 @@ fun BrowserScreen(
     onCloseTab: (String) -> Unit,
     onPageStarted: (String, String) -> Unit,
     onProgressChanged: (String, Int, String?, Boolean, Boolean) -> Unit,
-    onPageFinished: (String, String, String?, Long?, Boolean, Boolean) -> Unit,
-    onTrackerBlocked: (String) -> Unit,
-    onSslErrorBlocked: (String, String) -> Unit,
+    onPageFinished: (String, String, String?, Long?, Boolean, Boolean, Int) -> Unit,
+    onFlushTrackerCount: (String, Int) -> Unit,
+    onSslErrorBlocked: (String, String, Boolean) -> Unit,
+    onLocalRouterSslApproved: (String, String) -> Unit,
     onCleartextBlocked: (String, String) -> Unit,
     onDownloadDetected: (String, String?, String?, Long, BrowserTabState) -> Unit,
     onDismissPendingDownload: () -> Unit,
@@ -129,41 +204,76 @@ fun BrowserScreen(
     onUpdateFilterList: (MaintainedFilterSource) -> Unit,
     onDeleteHistoryItem: (Long) -> Unit,
     onClearHistory: () -> Unit,
+    onClearCache: () -> Unit,
+    onRefreshCacheSize: () -> Unit,
     onClearCookies: () -> Unit,
     onClearToast: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val activeTab = state.activeTab
     val focusManager = LocalFocusManager.current
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     var addressInput by remember(activeTab.id, activeTab.url) { mutableStateOf(activeTab.url) }
     var showTabsDialog by remember { mutableStateOf(false) }
     var showHistoryDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var pendingLocalSsl by remember { mutableStateOf<LocalRouterSslPrompt?>(null) }
 
+    // Approved RFC 1918 local router hosts for this session ONLY (never public internet)
+    val approvedLocalSslHosts = remember { ConcurrentHashMap.newKeySet<String>() }
+
+    // Keep at most 2 warm WebView instances in RAM to eliminate lag & memory bloat
     val webViews = remember { mutableStateMapOf<String, WebView>() }
-    val loadStartTimes = remember { mutableStateMapOf<String, Long>() }
+    val lruTabOrder = remember { mutableStateListOf<String>() }
+    val loadStartTimes = remember { ConcurrentHashMap<String, Long>() }
+    val perTabBlockedCounters = remember { ConcurrentHashMap<String, AtomicInteger>() }
     val lastHandledNavReq = remember { mutableStateMapOf<String, Long>() }
 
     val latestSettings by rememberUpdatedState(state.settings)
     val latestTabs by rememberUpdatedState(state.tabs)
 
-    // Clean up closed tab WebViews cleanly to keep memory low
-    LaunchedEffect(state.tabs.map { it.id }) {
-        val aliveIds = state.tabs.map { it.id }.toSet()
-        val staleIds = webViews.keys.filterNot { it in aliveIds }
-        staleIds.forEach { staleId ->
-            webViews.remove(staleId)?.let { wv ->
-                runCatching {
-                    wv.stopLoading()
-                    wv.loadUrl("about:blank")
-                    wv.clearHistory()
-                    wv.removeAllViews()
-                    wv.destroy()
-                }
+    fun destroyWebViewSafely(tabId: String) {
+        webViews.remove(tabId)?.let { wv ->
+            runCatching {
+                wv.onPause()
+                wv.stopLoading()
+                wv.loadUrl("about:blank")
+                wv.removeAllViews()
+                wv.destroy()
             }
-            loadStartTimes.remove(staleId)
-            lastHandledNavReq.remove(staleId)
+        }
+        lruTabOrder.remove(tabId)
+        loadStartTimes.remove(tabId)
+        perTabBlockedCounters.remove(tabId)
+        lastHandledNavReq.remove(tabId)
+    }
+
+    // Pause background WebViews, resume active WebView, and enforce LRU max 2 warm tabs in RAM
+    LaunchedEffect(activeTab.id, state.tabs.map { it.id }) {
+        val aliveIds = state.tabs.map { it.id }.toSet()
+        webViews.keys.filterNot { it in aliveIds }.forEach { destroyWebViewSafely(it) }
+
+        lruTabOrder.remove(activeTab.id)
+        lruTabOrder.add(activeTab.id)
+
+        // Pause inactive tabs immediately to cut CPU/JS lag
+        webViews.forEach { (id, wv) ->
+            if (id == activeTab.id) {
+                runCatching { wv.onResume() }
+            } else {
+                runCatching { wv.onPause() }
+            }
+        }
+
+        // Evict oldest background WebViews beyond 2 warm tabs (tab URL stays in BrowserTabState)
+        while (lruTabOrder.size > 2) {
+            val oldest = lruTabOrder.firstOrNull() ?: break
+            if (oldest != activeTab.id) {
+                destroyWebViewSafely(oldest)
+            } else {
+                break
+            }
         }
     }
 
@@ -203,13 +313,9 @@ fun BrowserScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            webViews.values.forEach { wv ->
-                runCatching {
-                    wv.stopLoading()
-                    wv.destroy()
-                }
-            }
-            webViews.clear()
+            pendingLocalSsl?.handler?.cancel()
+            pendingLocalSsl = null
+            webViews.keys.toList().forEach { destroyWebViewSafely(it) }
         }
     }
 
@@ -218,7 +324,7 @@ fun BrowserScreen(
             .fillMaxSize()
             .padding(horizontal = 12.dp, vertical = 4.dp)
     ) {
-        // 1. Glass Omnibox + Tab Counter + Settings
+        // 1. Glass Omnibox + Tab Counter
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -295,7 +401,6 @@ fun BrowserScreen(
                 )
             }
 
-            // Tab Counter Pill
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
@@ -316,55 +421,18 @@ fun BrowserScreen(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // 2. Live Connection Performance & Shield Telemetry Strip
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color.White.copy(alpha = 0.05f))
-                .padding(horizontal = 10.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val transport = dashboardState.snapshot.activeTransport.displayLabel
-            val liveMbps = dashboardState.traffic.downloadMbps
-            val pingText = dashboardState.latency.averageRttMs?.let { String.format(Locale.US, "%.0fms", it) } ?: "--"
-            val loadText = activeTab.lastLoadDurationMs?.let { " | ${it}ms" } ?: ""
-            Text(
-                text = "$transport | ${String.format(Locale.US, "%.1f", liveMbps)} Mbps | $pingText$loadText",
-                color = WiFiXColors.TextSecondary,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.clickable { showSettingsDialog = true }
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Shield,
-                    contentDescription = null,
-                    tint = if (state.settings.adBlockEnabled) WiFiXColors.StatusGood else WiFiXColors.TextMuted,
-                    modifier = Modifier.size(13.dp)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = if (state.settings.adBlockEnabled) {
-                        "${activeTab.blockedCount} blocked"
-                    } else {
-                        "Shield Off"
-                    },
-                    color = if (state.settings.adBlockEnabled) WiFiXColors.StatusGood else WiFiXColors.TextMuted,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1
-                )
+        // 2. Isolated Telemetry Strip (1Hz updates stay strictly inside this Composable)
+        BrowserTelemetryStrip(
+            dashboardStateFlow = dashboardStateFlow,
+            lastLoadDurationMs = activeTab.lastLoadDurationMs,
+            adBlockEnabled = state.settings.adBlockEnabled,
+            blockedCount = activeTab.blockedCount,
+            onOpenSettings = {
+                onRefreshCacheSize()
+                showSettingsDialog = true
             }
-        }
+        )
 
-        // Security / Toast Banner (if any)
         activeTab.securityNotice?.let { notice ->
             Spacer(modifier = Modifier.height(6.dp))
             Row(
@@ -429,7 +497,7 @@ fun BrowserScreen(
             Spacer(modifier = Modifier.height(6.dp))
         }
 
-        // 3. Embedded WebView Viewport
+        // 3. Hardware-Accelerated WebView Viewport
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -444,6 +512,7 @@ fun BrowserScreen(
                         val existing = webViews[activeTab.id]
                         if (existing != null) {
                             (existing.parent as? ViewGroup)?.removeView(existing)
+                            existing.onResume()
                             existing
                         } else {
                             WebView(ctx).apply {
@@ -451,12 +520,18 @@ fun BrowserScreen(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.MATCH_PARENT
                                 )
+                                setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                                overScrollMode = View.OVER_SCROLL_NEVER
+
                                 settings.javaScriptEnabled = latestSettings.javascriptEnabled
                                 settings.domStorageEnabled = true
                                 settings.useWideViewPort = true
                                 settings.loadWithOverviewMode = true
                                 settings.builtInZoomControls = true
                                 settings.displayZoomControls = false
+                                settings.allowFileAccess = false
+                                settings.allowContentAccess = false
+                                settings.setGeolocationEnabled(false)
                                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                 settings.cacheMode = if (activeTab.isPrivate) {
                                     WebSettings.LOAD_NO_CACHE
@@ -474,6 +549,8 @@ fun BrowserScreen(
                                         !latestSettings.blockThirdPartyCookies
                                 )
 
+                                val tabCounter = perTabBlockedCounters.computeIfAbsent(activeTab.id) { AtomicInteger(0) }
+
                                 webViewClient = object : WebViewClient() {
                                     override fun shouldInterceptRequest(
                                         view: WebView?,
@@ -485,7 +562,13 @@ fun BrowserScreen(
 
                                         val currentTab = latestTabs.firstOrNull { it.id == activeTab.id }
                                         if (filterEngine.shouldBlock(reqUrl, currentTab?.url)) {
-                                            onTrackerBlocked(activeTab.id)
+                                            val newCount = tabCounter.incrementAndGet()
+                                            // Batch UI updates every 3 blocked hits so ad-heavy pages stay silky smooth
+                                            if (newCount == 1 || newCount % 3 == 0) {
+                                                mainHandler.post {
+                                                    onFlushTrackerCount(activeTab.id, newCount)
+                                                }
+                                            }
                                             return WebResourceResponse(
                                                 "text/plain",
                                                 "utf-8",
@@ -505,9 +588,8 @@ fun BrowserScreen(
                                         val targetUrl = request?.url?.toString() ?: return false
                                         val currentTab = latestTabs.firstOrNull { it.id == activeTab.id } ?: activeTab
 
-                                        // Enforce HTTPS-Only policy for public internet (permit local RFC 1918 router portals)
                                         val targetHost = BrowserUtils.extractHost(targetUrl)
-                                        val isLocalRouter = targetHost != null && com.wifix.app.core.router.RouterProtocolUtils.isLocalLanHost(targetHost)
+                                        val isLocalRouter = targetHost != null && RouterProtocolUtils.isLocalLanHost(targetHost)
                                         if (targetUrl.startsWith("http://", ignoreCase = true) &&
                                             latestSettings.httpsOnlyMode &&
                                             !isLocalRouter
@@ -518,13 +600,11 @@ fun BrowserScreen(
                                             return true
                                         }
 
-                                        // Intercept direct file download URLs into WiFiX Downloader
                                         if (BrowserUtils.isLikelyDownloadUrl(targetUrl)) {
                                             onDownloadDetected(targetUrl, null, null, -1L, currentTab)
                                             return true
                                         }
 
-                                        // Block non-HTTP(S) external intent schemes silently for safety
                                         if (!targetUrl.startsWith("https://", ignoreCase = true) &&
                                             !targetUrl.startsWith("http://", ignoreCase = true)
                                         ) {
@@ -537,6 +617,7 @@ fun BrowserScreen(
                                         super.onPageStarted(view, url, favicon)
                                         val u = url ?: return
                                         loadStartTimes[activeTab.id] = System.currentTimeMillis()
+                                        tabCounter.set(0)
                                         onPageStarted(activeTab.id, u)
                                     }
 
@@ -551,7 +632,8 @@ fun BrowserScreen(
                                             view?.title,
                                             elapsed,
                                             view?.canGoBack() == true,
-                                            view?.canGoForward() == true
+                                            view?.canGoForward() == true,
+                                            tabCounter.get()
                                         )
                                     }
 
@@ -560,10 +642,35 @@ fun BrowserScreen(
                                         handler: SslErrorHandler?,
                                         error: SslError?
                                     ) {
-                                        // Strict HTTPS verification: never bypass invalid TLS certificates
-                                        handler?.cancel()
+                                        if (handler == null) return
                                         val host = BrowserUtils.extractHost(error?.url) ?: "unknown host"
-                                        onSslErrorBlocked(activeTab.id, host)
+                                        val isLocalLan = RouterProtocolUtils.isLocalLanHost(host)
+
+                                        // Public internet sites: ALWAYS strictly cancel invalid TLS certificates
+                                        if (!isLocalLan) {
+                                            handler.cancel()
+                                            onSslErrorBlocked(activeTab.id, host, false)
+                                            return
+                                        }
+
+                                        // Verified RFC 1918 local LAN router: proceed if already approved this session,
+                                        // otherwise ask for explicit user consent in a clear certificate dialog.
+                                        if (approvedLocalSslHosts.contains(host)) {
+                                            handler.proceed()
+                                            return
+                                        }
+
+                                        val issuer = error?.certificate?.issuedBy?.cName?.takeIf { it.isNotBlank() }
+                                            ?: "Self-Signed Local Router Certificate"
+                                        mainHandler.post {
+                                            pendingLocalSsl?.handler?.cancel()
+                                            pendingLocalSsl = LocalRouterSslPrompt(
+                                                tabId = activeTab.id,
+                                                host = host,
+                                                issuer = issuer,
+                                                handler = handler
+                                            )
+                                        }
                                     }
                                 }
 
@@ -603,7 +710,7 @@ fun BrowserScreen(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // 4. Compact Browser Action Bar (sits cleanly above the floating glass pill dock)
+        // 4. Compact Browser Action Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -685,23 +792,69 @@ fun BrowserScreen(
                 )
             }
             IconButton(
-                onClick = { showSettingsDialog = true },
+                onClick = {
+                    onRefreshCacheSize()
+                    showSettingsDialog = true
+                },
                 modifier = Modifier.size(36.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Tune,
-                    contentDescription = "Browser Privacy & AdBlock Settings",
+                    contentDescription = "Browser Privacy & Cache Settings",
                     tint = WiFiXColors.TextPrimary,
                     modifier = Modifier.size(19.dp)
                 )
             }
         }
 
-        // Reserve space for the floating glass navigation pill dock
         Spacer(modifier = Modifier.height(84.dp))
     }
 
-    // --- Dialogs ---
+    // Explicit Consent Dialog for Local RFC 1918 Router Self-Signed HTTPS Certificates ONLY
+    pendingLocalSsl?.let { sslPrompt ->
+        AlertDialog(
+            onDismissRequest = {
+                sslPrompt.handler.cancel()
+                onSslErrorBlocked(sslPrompt.tabId, sslPrompt.host, true)
+                pendingLocalSsl = null
+            },
+            containerColor = WiFiXColors.SurfaceDeep,
+            title = { Text("Local Router Self-Signed Certificate") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Your local LAN router (${sslPrompt.host}) uses a self-signed HTTPS certificate (Issuer: ${sslPrompt.issuer}).",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = "Public internet sites with invalid certificates are always blocked. Proceed only if you recognize ${sslPrompt.host} as your own router.",
+                        color = WiFiXColors.StatusWarn,
+                        fontSize = 12.sp
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        approvedLocalSslHosts.add(sslPrompt.host)
+                        sslPrompt.handler.proceed()
+                        onLocalRouterSslApproved(sslPrompt.tabId, sslPrompt.host)
+                        pendingLocalSsl = null
+                    }
+                ) { Text("Proceed to Local Router") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        sslPrompt.handler.cancel()
+                        onSslErrorBlocked(sslPrompt.tabId, sslPrompt.host, true)
+                        pendingLocalSsl = null
+                    }
+                ) { Text("Cancel") }
+            }
+        )
+    }
+
     if (showTabsDialog) {
         TabsManagerDialog(
             tabs = state.tabs,
@@ -741,10 +894,15 @@ fun BrowserScreen(
             settings = state.settings,
             ruleCount = state.activeFilterRuleCount,
             totalBlockedSession = state.totalBlockedSession,
+            browserCacheBytes = state.browserCacheBytes,
             isUpdatingFilters = state.isUpdatingFilters,
             filterStatusMessage = state.filterStatusMessage,
             onUpdateSettings = onUpdateSettings,
             onUpdateFilterList = onUpdateFilterList,
+            onClearCache = {
+                webViews.values.forEach { runCatching { it.clearCache(true) } }
+                onClearCache()
+            },
             onClearCookies = onClearCookies,
             onClearHistory = onClearHistory,
             onDismiss = { showSettingsDialog = false }
@@ -779,6 +937,10 @@ private fun TabsManagerDialog(
         title = { Text("Tabs (${tabs.size})") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Background tabs automatically pause and hibernate beyond 2 warm tabs to keep RAM and battery low.",
+                    style = MaterialTheme.typography.labelMedium
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -797,7 +959,7 @@ private fun TabsManagerDialog(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(240.dp),
+                        .height(220.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     items(tabs, key = { it.id }) { tab ->
@@ -949,10 +1111,12 @@ private fun BrowserSettingsDialog(
     settings: BrowserSettings,
     ruleCount: Int,
     totalBlockedSession: Int,
+    browserCacheBytes: Long,
     isUpdatingFilters: Boolean,
     filterStatusMessage: String?,
     onUpdateSettings: (BrowserSettings) -> Unit,
     onUpdateFilterList: (MaintainedFilterSource) -> Unit,
+    onClearCache: () -> Unit,
     onClearCookies: () -> Unit,
     onClearHistory: () -> Unit,
     onDismiss: () -> Unit
@@ -960,7 +1124,7 @@ private fun BrowserSettingsDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = WiFiXColors.SurfaceDeep,
-        title = { Text("Browser Privacy & Filters") },
+        title = { Text("Browser Privacy & Cache") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -986,7 +1150,7 @@ private fun BrowserSettingsDialog(
                     onCheckedChange = { onUpdateSettings(settings.copy(adBlockEnabled = it)) }
                 )
                 Text(
-                    text = "Source: ${settings.filterSourceName} | Blocked this session: $totalBlockedSession",
+                    text = "Source: ${settings.filterSourceName} | Blocked: $totalBlockedSession | Cache: ${NetworkMath.formatByteSize(browserCacheBytes)}",
                     style = MaterialTheme.typography.labelMedium
                 )
 
@@ -1013,7 +1177,7 @@ private fun BrowserSettingsDialog(
                 }
 
                 SettingSwitchRow(
-                    label = "HTTPS-Only Mode (Upgrade / Block HTTP)",
+                    label = "HTTPS-Only Mode (Public Sites)",
                     checked = settings.httpsOnlyMode,
                     onCheckedChange = { onUpdateSettings(settings.copy(httpsOnlyMode = it)) }
                 )
@@ -1037,6 +1201,10 @@ private fun BrowserSettingsDialog(
                     checked = settings.saveHistory,
                     onCheckedChange = { onUpdateSettings(settings.copy(saveHistory = it)) }
                 )
+
+                OutlinedButton(onClick = onClearCache, modifier = Modifier.fillMaxWidth()) {
+                    Text("Clear WebView Cache (${NetworkMath.formatByteSize(browserCacheBytes)})", maxLines = 1, fontSize = 12.sp)
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1131,7 +1299,6 @@ private fun InterceptedDownloadDialog(
                     }
                 }
 
-                // Explicit technical limitation transparency
                 Text(
                     text = download.limitationNote,
                     color = WiFiXColors.StatusWarn,
