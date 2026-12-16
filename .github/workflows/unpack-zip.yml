@@ -13,17 +13,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Clean old download module & unzip cleanly
+      - name: Unpack latest WiFiX archive cleanly
         run: |
           rm -rf app/src/main/java/com/wifix/app/core/download
-          rm -rf speedtest
-          unzip -o WiFiX-Phase3.zip -d .
-          rm -f WiFiX-Phase3.zip
+          rm -rf app/src/main/java/com/wifix/app/core/bonding
+          rm -rf server/wifix-bonding-relay
+          unzip -o *.zip -d .
+          rm -f *.zip
 
       - name: Commit and push unpacked files
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
-          git commit -m "Apply clean WiFiX Phase 3 build" || echo "No changes"
+          git commit -m "Apply WiFiX Phase 4 build" || echo "No changes"
           git push
