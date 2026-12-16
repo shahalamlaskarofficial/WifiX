@@ -52,6 +52,8 @@ import androidx.navigation.compose.rememberNavController
 import com.wifix.app.data.db.DownloadConnectionPolicy
 import com.wifix.app.ui.bonding.BondingScreen
 import com.wifix.app.ui.bonding.BondingViewModel
+import com.wifix.app.ui.browser.BrowserScreen
+import com.wifix.app.ui.browser.BrowserViewModel
 import com.wifix.app.ui.components.FloatingGlassNavBar
 import com.wifix.app.ui.components.FloatingNavItem
 import com.wifix.app.ui.components.GlassCard
@@ -77,20 +79,20 @@ enum class WiFiXDestination(
     DASHBOARD("dashboard", "Home Dashboard", "Home", Icons.Rounded.Dashboard, "Phase 1 Active"),
     SPEED_TEST("speed_test", "Speed Test", "Speed", Icons.Rounded.Speed, "Phase 2 Active"),
     DOWNLOADS("downloads", "Downloads", "Downloads", Icons.Rounded.Download, "Phase 3 Active"),
-    BROWSER("browser", "Browser", "Browser", Icons.Rounded.Public, "Scheduled for Phase 5"),
+    BROWSER("browser", "Private Browser", "Browser", Icons.Rounded.Public, "Phase 5 Active"),
     WIFI_OPT("wifi_opt", "Wi-Fi Optimisation", "Wi-Fi", Icons.Rounded.Wifi, "Scheduled for Phase 6"),
     BONDING("bonding", "Network Bonding", "Bonding", Icons.Rounded.Hub, "Phase 4 Active"),
     ROUTER("router", "Router Manager", "Router", Icons.Rounded.Router, "Scheduled for Phase 6"),
     AI_DOCTOR("ai_doctor", "AI Network Doctor", "Doctor", Icons.Rounded.AutoAwesome, "Scheduled for Phase 7"),
-    SETTINGS("settings", "Settings", "Settings", Icons.Rounded.Settings, "Phase 4 Active")
+    SETTINGS("settings", "Settings", "Settings", Icons.Rounded.Settings, "Phase 5 Active")
 }
 
 private val FloatingDockItems = listOf(
     WiFiXDestination.DASHBOARD,
     WiFiXDestination.SPEED_TEST,
     WiFiXDestination.DOWNLOADS,
-    WiFiXDestination.BONDING,
-    WiFiXDestination.WIFI_OPT
+    WiFiXDestination.BROWSER,
+    WiFiXDestination.BONDING
 ).map { FloatingNavItem(route = it.route, label = it.shortLabel, icon = it.icon) }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -100,6 +102,7 @@ fun WiFiXApp(
     speedTestViewModel: SpeedTestViewModel,
     downloadsViewModel: DownloadsViewModel,
     bondingViewModel: BondingViewModel,
+    browserViewModel: BrowserViewModel,
     onRequestPermissions: () -> Unit,
     onRequestStartBondingVpn: () -> Unit
 ) {
@@ -113,6 +116,7 @@ fun WiFiXApp(
     val speedTestState by speedTestViewModel.uiState.collectAsStateWithLifecycle()
     val downloadsState by downloadsViewModel.uiState.collectAsStateWithLifecycle()
     val bondingState by bondingViewModel.uiState.collectAsStateWithLifecycle()
+    val browserState by browserViewModel.uiState.collectAsStateWithLifecycle()
 
     fun navigateTo(route: String) {
         navController.navigate(route) {
@@ -136,7 +140,7 @@ fun WiFiXApp(
                     modifier = Modifier.padding(horizontal = 20.dp)
                 )
                 Text(
-                    text = "Build 0.4.0 - Phase 4",
+                    text = "Build 0.5.0 - Phase 5",
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
                 )
@@ -238,6 +242,49 @@ fun WiFiXApp(
                             )
                         }
 
+                        composable(WiFiXDestination.BROWSER.route) {
+                            BrowserScreen(
+                                state = browserState,
+                                dashboardState = dashboardState,
+                                filterEngine = browserViewModel.filterEngine,
+                                onNavigate = { browserViewModel.navigateActiveTab(it) },
+                                onOpenNewTab = { isPriv, url -> browserViewModel.openNewTab(isPriv, url) },
+                                onSelectTab = { browserViewModel.selectTab(it) },
+                                onCloseTab = { browserViewModel.closeTab(it) },
+                                onPageStarted = { tabId, url -> browserViewModel.onPageStarted(tabId, url) },
+                                onProgressChanged = { tabId, p, t, back, fwd ->
+                                    browserViewModel.onProgressChanged(tabId, p, t, back, fwd)
+                                },
+                                onPageFinished = { tabId, url, title, dur, back, fwd ->
+                                    browserViewModel.onPageFinished(tabId, url, title, dur, back, fwd)
+                                },
+                                onTrackerBlocked = { browserViewModel.onTrackerBlocked(it) },
+                                onSslErrorBlocked = { tabId, host -> browserViewModel.onSslErrorBlocked(tabId, host) },
+                                onCleartextBlocked = { tabId, url -> browserViewModel.onCleartextBlocked(tabId, url) },
+                                onDownloadDetected = { url, disp, mime, len, tab ->
+                                    browserViewModel.onDownloadDetected(url, disp, mime, len, tab)
+                                },
+                                onDismissPendingDownload = { browserViewModel.dismissPendingDownload() },
+                                onAccelerateDownload = { url, name, threads, policy ->
+                                    downloadsViewModel.requestNewDownload(
+                                        rawUrl = url,
+                                        customFileName = name,
+                                        threadCount = threads,
+                                        connectionPolicy = policy,
+                                        expectedSha256 = null,
+                                        delayMinutes = 0L
+                                    )
+                                    navigateTo(WiFiXDestination.DOWNLOADS.route)
+                                },
+                                onUpdateSettings = { browserViewModel.updateSettings(it) },
+                                onUpdateFilterList = { browserViewModel.updateFilterList(it) },
+                                onDeleteHistoryItem = { browserViewModel.deleteHistoryItem(it) },
+                                onClearHistory = { browserViewModel.clearHistory() },
+                                onClearCookies = { browserViewModel.clearCookiesAndSiteStorage() },
+                                onClearToast = { browserViewModel.clearToast() }
+                            )
+                        }
+
                         composable(WiFiXDestination.BONDING.route) {
                             BondingScreen(
                                 state = bondingState,
@@ -275,6 +322,7 @@ fun WiFiXApp(
                                 it != WiFiXDestination.DASHBOARD &&
                                     it != WiFiXDestination.SPEED_TEST &&
                                     it != WiFiXDestination.DOWNLOADS &&
+                                    it != WiFiXDestination.BROWSER &&
                                     it != WiFiXDestination.BONDING &&
                                     it != WiFiXDestination.SETTINGS
                             }
@@ -325,7 +373,7 @@ private fun SettingsScreen(
             Text(text = "Build & Architecture", style = MaterialTheme.typography.titleMedium)
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Phase 4 Active: Simultaneous Wi-Fi + Mobile Data Download Bonding with dynamic work-stealing & failover, Android Keystore encrypted relay storage, optional VpnService dual-path tunnel, and complete Go relay server.",
+                text = "Phase 5 Active: Integrated Private WebView Browser with maintained Ad/Tracker Filter Lists (Adblock Plus & Hosts), multi-tab + private mode, strict HTTPS verification, cookie/history controls, live connection telemetry, and download interception into WiFiX Downloader.",
                 style = MaterialTheme.typography.bodyMedium
             )
         }

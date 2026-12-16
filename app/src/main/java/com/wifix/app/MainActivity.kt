@@ -11,6 +11,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import com.wifix.app.core.permissions.PermissionHelper
 import com.wifix.app.ui.bonding.BondingViewModel
+import com.wifix.app.ui.browser.BrowserViewModel
 import com.wifix.app.ui.dashboard.DashboardViewModel
 import com.wifix.app.ui.downloads.DownloadsViewModel
 import com.wifix.app.ui.navigation.WiFiXApp
@@ -23,6 +24,7 @@ class MainActivity : ComponentActivity() {
     private val speedTestViewModel: SpeedTestViewModel by viewModels()
     private val downloadsViewModel: DownloadsViewModel by viewModels()
     private val bondingViewModel: BondingViewModel by viewModels()
+    private val browserViewModel: BrowserViewModel by viewModels()
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -52,6 +54,7 @@ class MainActivity : ComponentActivity() {
                     speedTestViewModel = speedTestViewModel,
                     downloadsViewModel = downloadsViewModel,
                     bondingViewModel = bondingViewModel,
+                    browserViewModel = browserViewModel,
                     onRequestPermissions = {
                         permissionLauncher.launch(PermissionHelper.requiredRuntimePermissions())
                     },

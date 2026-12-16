@@ -11,15 +11,17 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     entities = [
         SpeedTestRecord::class,
         DownloadTaskEntity::class,
-        DownloadSegmentEntity::class
+        DownloadSegmentEntity::class,
+        BrowserHistoryEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class WiFiXDatabase : RoomDatabase() {
 
     abstract fun speedTestDao(): SpeedTestDao
     abstract fun downloadDao(): DownloadDao
+    abstract fun browserDao(): BrowserDao
 
     companion object {
         @Volatile
@@ -71,6 +73,21 @@ abstract class WiFiXDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `browser_history` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`url` TEXT NOT NULL, " +
+                        "`title` TEXT NOT NULL, " +
+                        "`visitedAtMs` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_browser_history_visitedAtMs` ON `browser_history` (`visitedAtMs`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): WiFiXDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -78,7 +95,7 @@ abstract class WiFiXDatabase : RoomDatabase() {
                     WiFiXDatabase::class.java,
                     "wifix.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigrationOnDowngrade()
                     .build()
                     .also { instance = it }

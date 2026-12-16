@@ -2,3 +2,4 @@
 -keep class com.wifix.app.core.download.** { *; }
 -keep class com.wifix.app.core.bonding.** { *; }
 -keep class com.wifix.app.core.security.** { *; }
+-keep class com.wifix.app.core.browser.** { *; }
