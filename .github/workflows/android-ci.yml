@@ -35,6 +35,24 @@ jobs:
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: wifix-phase3-debug-apk
+          name: wifix-phase4-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 14
+
+  verify-go-relay:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
+      - name: Build & Test WiFiX Bonding Relay Server
+        working-directory: server/wifix-bonding-relay
+        run: |
+          go vet ./...
+          go test -v ./...
+          go build -o wifix-relay .
