@@ -10,15 +10,14 @@ permissions:
   contents: write
 
 jobs:
-  build-and-release:
+  build-android:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           java-version: '17'
           distribution: 'temurin'
@@ -28,7 +27,7 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Run Unit Tests
+      - name: Run Android Unit Tests
         run: gradle testDebugUnitTest
 
       - name: Prepare Release Signing Keystore
@@ -53,56 +52,84 @@ jobs:
             echo "WIFIX_KEY_PASSWORD=wifixrelease2026" >> $GITHUB_ENV
           fi
 
-      - name: Build Signed Release & Debug APKs
+      - name: Build Signed Android APKs
         run: |
           gradle assembleRelease assembleDebug
-          mkdir -p release_out
-          cp app/build/outputs/apk/release/app-release.apk release_out/WiFiX-v1.0.0-release.apk
-          cp app/build/outputs/apk/debug/app-debug.apk release_out/WiFiX-v1.0.0-debug.apk
+          mkdir -p out_android
+          cp app/build/outputs/apk/release/app-release.apk out_android/WiFiX-v1.1.0-release.apk
+          cp app/build/outputs/apk/debug/app-debug.apk out_android/WiFiX-v1.1.0-debug.apk
 
-      - name: Upload Build Artifacts
-        uses: actions/upload-artifact@v4
+      - name: Upload Android Artifacts
+        uses: actions/upload-artifact@v7
         with:
-          name: wifix-v1.0.0-apks
-          path: release_out/*.apk
+          name: wifix-v1.1.0-android
+          path: out_android/*.apk
           retention-days: 30
 
-      - name: Publish to GitHub Releases
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v1.0.0
-          name: WiFiX v1.0.0
-          draft: false
-          prerelease: false
-          generate_release_notes: true
-          body: |
-            ## WiFiX v1.0.0 Final Release
-            - Real-time Wi-Fi & 4G/5G telemetry, Speed Test Lab & ISP Verification
-            - Multi-threaded HTTP Range Downloader with SHA-256 & Mobile Data Guard
-            - Wi-Fi + Mobile Data Download Bonding & Optional Go Relay Server
-            - Hardware-accelerated Private Browser with Ad/Tracker Blocker, Cache Manager & Local Router SSL Consent
-            - Wi-Fi Channel Congestion Analyzer, RFC 1035 Smart DNS Benchmarker & Router Manager
-            - AI Network Doctor, Smart Profiles, Mandatory Terms & Conditions Gate & Developer Info
-
-            **Install:** Download `WiFiX-v1.0.0-release.apk` below (R8 optimized & signed).
-          files: |
-            release_out/WiFiX-v1.0.0-release.apk
-            release_out/WiFiX-v1.0.0-debug.apk
-
-  verify-go-relay:
+  build-desktop-engine:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
-          go-version: '1.22'
+          go-version: '1.26'
+          cache: false
 
-      - name: Build & Test WiFiX Bonding Relay Server
+      - name: Test & Cross-Compile WiFiX Engine (Desktop + Peer + Relay)
+        working-directory: engine/wifix-engine
+        run: |
+          go vet ./...
+          go test -v ./...
+          mkdir -p ../../out_desktop
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../../out_desktop/WiFiX-Desktop-v1.1.0-windows-amd64.exe .
+          GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../../out_desktop/WiFiX-Desktop-v1.1.0-linux-amd64 .
+          GOOS=linux   GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../../out_desktop/WiFiX-Desktop-v1.1.0-linux-arm64 .
+          GOOS=darwin  GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../../out_desktop/WiFiX-Desktop-v1.1.0-macos-arm64 .
+          GOOS=darwin  GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../../out_desktop/WiFiX-Desktop-v1.1.0-macos-amd64 .
+
+      - name: Verify Legacy Relay Folder
         working-directory: server/wifix-bonding-relay
         run: |
           go vet ./...
           go test -v ./...
-          go build -o wifix-relay .
+
+      - name: Upload Desktop Artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: wifix-v1.1.0-desktop
+          path: out_desktop/*
+          retention-days: 30
+
+  publish-release:
+    needs: [ build-android, build-desktop-engine ]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Android APKs
+        uses: actions/download-artifact@v8
+        with:
+          name: wifix-v1.1.0-android
+          path: release_assets
+
+      - name: Download Desktop Binaries
+        uses: actions/download-artifact@v8
+        with:
+          name: wifix-v1.1.0-desktop
+          path: release_assets
+
+      - name: Publish GitHub Release v1.1.0
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: v1.1.0
+          name: WiFiX v1.1.0 — Tri-Path Bonding + Desktop Edition
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          body: |
+            ## WiFiX v1.1.0 — Tri-Path Bonding, Own Engine & Desktop Edition
+            - 3-Device Tri-Path Bonding (Router Wi-Fi + Phone 1 SIM + Phone 2 Peer Node / USB-BT Tether)
+            - Zero-dependency WiFiX Desktop Edition (Windows, Linux amd64/arm64, macOS arm64/amd64)
+            - Self-hosted 3-Path Relay mode (`wifix-engine --mode relay`)
+          files: release_assets/*
